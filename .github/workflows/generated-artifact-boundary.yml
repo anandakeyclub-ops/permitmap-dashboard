@@ -107,7 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS
-          { node --version; npm --version; } | diff - TOOLCHAIN.txt
+          { node --version; npm --version; } | tr -d '\r' | diff - TOOLCHAIN.txt
           npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
           sha256sum -c SHA256SUMS
           echo "PASS: prospective dependency restoration only; not historical lock parity, build, or cleanup authorization"
