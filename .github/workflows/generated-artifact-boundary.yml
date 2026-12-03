@@ -1,0 +1,35 @@
+name: Generated artifact boundary
+on:
+  pull_request:
+    paths:
+      - ".gitignore"
+      - ".github/workflows/generated-artifact-boundary.yml"
+permissions:
+  contents: read
+jobs:
+  ignore-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify generated paths are ignored and recovery inputs remain visible
+        shell: bash
+        run: |
+          set -euo pipefail
+          for path in node_modules/example/index.js .next/cache/example \
+            prod-entitlement-report.json reconcile-dry-run.json webhook-contract.json repair-receipts/example.json; do
+            git check-ignore --no-index -q -- "$path" || { echo "Expected ignored: $path"; exit 1; }
+          done
+          for path in package.json package-lock.json pnpm-lock.yaml yarn.lock npm-shrinkwrap.json src/example.ts; do
+            if git check-ignore --no-index -q -- "$path"; then
+              echo "Recovery input unexpectedly ignored: $path"
+              exit 1
+            fi
+          done
+          if [ -n "$(git ls-files -- node_modules .next)" ]; then
+            echo "Generated artifacts are tracked; manual review required"
+            exit 1
+          fi
+          echo "PASS: generated artifact boundary; no cleanup or reproducibility claim"
