@@ -4,3 +4,7 @@
 /reconcile-dry-run.json
 /webhook-contract.json
 /repair-receipts/
+
+# Generated dependencies and Next.js build output; keep lockfiles visible.
+/node_modules/
+/.next/
