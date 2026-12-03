@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - ".gitignore"
+      - "package.json"
+      - "package-lock.json"
       - ".github/workflows/generated-artifact-boundary.yml"
 permissions:
   contents: read
@@ -33,3 +35,79 @@ jobs:
             exit 1
           fi
           echo "PASS: generated artifact boundary; no cleanup or reproducibility claim"
+
+  prospective-lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+      - name: Resolve a prospective lock without application scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/permitmap-restore"
+          cp package.json "$RUNNER_TEMP/permitmap-restore/"
+          if [ -f package-lock.json ]; then
+            cp package-lock.json "$RUNNER_TEMP/permitmap-restore/"
+          fi
+          cd "$RUNNER_TEMP/permitmap-restore"
+          if [ ! -f package-lock.json ]; then
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+          fi
+          node - <<'JS'
+          const lock = require('./package-lock.json');
+          if (lock.lockfileVersion !== 3 || !lock.packages || !lock.packages['']) {
+            throw Error('Unsupported lockfile structure');
+          }
+          for (const [name, entry] of Object.entries(lock.packages)) {
+            if (!name) continue;
+            if (entry.link || !entry.resolved || !entry.integrity ||
+                !entry.resolved.startsWith('https://registry.npmjs.org/')) {
+              throw Error('Non-public or unpinned package entry');
+            }
+          }
+          console.log('Public integrity-pinned package entries:', Object.keys(lock.packages).length - 1);
+          JS
+          sha256sum package.json package-lock.json > SHA256SUMS
+          { node --version; npm --version; } > TOOLCHAIN.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prospective-dashboard-lock
+          path: |
+            ${{ runner.temp }}/permitmap-restore/package.json
+            ${{ runner.temp }}/permitmap-restore/package-lock.json
+            ${{ runner.temp }}/permitmap-restore/SHA256SUMS
+            ${{ runner.temp }}/permitmap-restore/TOOLCHAIN.txt
+          if-no-files-found: error
+          retention-days: 14
+  restore-rehearsal:
+    needs: prospective-lock
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: prospective-dashboard-lock
+          path: restore
+      - name: Reinstall exact prospective lock without lifecycle scripts
+        shell: bash
+        working-directory: restore
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          { node --version; npm --version; } | diff - TOOLCHAIN.txt
+          npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
+          sha256sum -c SHA256SUMS
+          echo "PASS: prospective dependency restoration only; not historical lock parity, build, or cleanup authorization"
