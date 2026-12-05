@@ -227,7 +227,7 @@ describe('trial & pricing invariants', () => {
     const sTrial = fakeStripe({ clerk_user_id: 'user_t' });   // team price
     const sPaid = fakeStripe({ clerk_user_id: 'user_t' });    // same team price on conversion
     const trialBody = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_t' }, client_reference_id: 'user_t', id: 'cs_1' });
-    const paidBody = evt('invoice.payment_succeeded', { subscription: 'sub_1', amount_paid: 29900, customer_email: 'a@x.com', id: 'in_1' });
+    const paidBody = evt('invoice.payment_succeeded', { customer: 'cus_1', subscription: 'sub_1', amount_paid: 29900, customer_email: 'a@x.com', id: 'in_1' });
     await handleWebhook({ stripe: sTrial as any, clerk: clerk as any, body: trialBody, sig: 'x', secret: 'sec', emit, alert });
     await handleWebhook({ stripe: sPaid as any, clerk: clerk as any, body: paidBody, sig: 'x', secret: 'sec', emit, alert });
     const tiersWritten = clerk.updateUserMetadata.mock.calls.map((c: any) => c[1].publicMetadata.tier);

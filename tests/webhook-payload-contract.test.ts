@@ -54,7 +54,9 @@ describe('webhook payload contract (new API version shapes)', () => {
   it('FAILS when the handler retrieves something other than the referenced subscription (e.g. an EXPANDED invoice.subscription object passed straight through)', async () => {
     const w = world(); const orig = w.stripe.subscriptions.retrieve; w.stripe.subscriptions.retrieve = async (id: any) => orig(typeof id === 'object' ? id.id : id);
     const r = await run(w, E('invoice.paid', { id: 'in_1', amount_paid: 14900, customer: 'cus_1', subscription: { id: 'sub_A' } }));
-    expect(r.verdict).toBe('FAIL_WRONG_SUBSCRIPTION');
+    // The boundary now normalizes an expanded invoice.subscription object to its id before retrieving, so the
+    // handler reads the referenced subscription (previously this shape retrieved the object itself).
+    expect(r.verdict).toBe('PASS'); expect(r.retrieved_subs).toEqual(['sub_A']);
   });
   it('subscription that no longer exists in Stripe is INCONCLUSIVE, not a payload failure', async () => {
     const r = await run(world(), E('invoice.paid', dahliaInvoice({ parent: { subscription_details: { subscription: 'sub_GONE' } }, lines: { data: [] } })));

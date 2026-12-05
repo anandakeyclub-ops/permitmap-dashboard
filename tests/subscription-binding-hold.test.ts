@@ -156,3 +156,54 @@ describe('shared binding hold — positive controls (verified binding behaves as
     expect(w.clerkWrites()).toBe(0);
   });
 });
+
+// ── Invoice boundary (ChatGPT review of 5426cac4): the invoice's own subscription ref and customer must agree
+// with the retrieved subscription BEFORE reconcile/conversion; the returned id is never the event identity.
+describe('shared binding hold — invoice boundary', () => {
+  function two() {
+    const w = world();
+    w.setSub('sub_A', { status: 'active', price: PRICE.pro });                       // the invoice's subscription (cus_1, user_1)
+    w.setSub('sub_B', { status: 'active', price: PRICE.team, customer: 'cus_B', metadata: { clerk_user_id: 'user_1' } });
+    w.users.get('user_1').publicMetadata.stripe_customer_id = 'cus_1';
+    w.users.set('user_B', { id: 'user_B', email: 'b@x.com', publicMetadata: { stripe_customer_id: 'cus_B' } });
+    w.subs.get('sub_B').metadata = { clerk_user_id: 'user_B' };
+    return w;
+  }
+  const inv = (o: any = {}) => ({ id: 'in_1', amount_paid: 14900, customer: 'cus_1', subscription: 'sub_A', ...o });
+  for (const t of ['invoice.paid', 'invoice.payment_succeeded'] as const) {
+    it(`${t}: provider returns another subscription (sub_B/cus_B) for the invoice's sub_A → HOLD, no reconcile B, no conversion`, async () => {
+      const w = two(); w.stripe.subscriptions.retrieve = async () => JSON.parse(JSON.stringify(w.subs.get('sub_B')));
+      await expectHold(w, ev(t, inv(), 10), before(w), 'invoice_retrieved_subscription_mismatch');
+    });
+    it(`${t}: invoice customer differs from the (consistent) retrieved subscription customer → HOLD`, async () => {
+      const w = two(); await expectHold(w, ev(t, inv({ subscription: 'sub_B', customer: 'cus_1' }), 10), before(w), 'invoice_customer_mismatch');
+    });
+    it(`${t}: invoice customer missing → HOLD`, async () => {
+      const w = two(); await expectHold(w, ev(t, inv({ customer: undefined }), 10), before(w), 'invoice_customer_mismatch');
+    });
+    it(`${t}: conflicting legacy and new parent subscription refs → HOLD`, async () => {
+      const w = two(); await expectHold(w, ev(t, inv({ parent: { subscription_details: { subscription: 'sub_B' } } }), 10), before(w), 'invoice_subscription_ref_conflict');
+    });
+  }
+  it('invoice.payment_failed: provider returns sub_B for sub_A → HOLD (no reconcile B)', async () => {
+    const w = two(); w.stripe.subscriptions.retrieve = async () => JSON.parse(JSON.stringify(w.subs.get('sub_B')));
+    await expectHold(w, ev('invoice.payment_failed', { id: 'in_2', subscription: 'sub_A', customer: 'cus_1' }, 10), before(w), 'invoice_retrieved_subscription_mismatch');
+  });
+  it('invoice.payment_failed: customer mismatch and conflicting refs → HOLD', async () => {
+    const w = two(); await expectHold(w, ev('invoice.payment_failed', { id: 'in_2', subscription: 'sub_B', customer: 'cus_1' }, 10), before(w), 'invoice_customer_mismatch');
+    const w2 = two(); await expectHold(w2, ev('invoice.payment_failed', { id: 'in_2', subscription: 'sub_A', customer: 'cus_1', parent: { subscription_details: { subscription: 'sub_B' } } }, 10), before(w2), 'invoice_subscription_ref_conflict');
+  });
+  it('positive: current (parent) and legacy shapes both apply, and agreeing dual refs are accepted', async () => {
+    for (const o of [{ subscription: undefined, parent: { subscription_details: { subscription: 'sub_A' } } }, {}, { parent: { subscription_details: { subscription: 'sub_A' } } }]) {
+      const w = two(); await deliver(w, ev('invoice.paid', inv(o), 10)); expect(w.clerkWrites()).toBe(1);
+    }
+  });
+  it('alternate-subscription lookup failure does not fall through to revocation (throws, entitlement kept)', async () => {
+    const w = world(); w.setSub('sub_A', { status: 'active', price: PRICE.pro }); w.setSub('sub_A', { status: 'canceled' });
+    const e = ev('customer.subscription.deleted', w.sub('sub_A'), 20);
+    w.stripe.subscriptions.list = async () => { throw new Error('stripe list unavailable'); };
+    const snap = before(w);
+    await expect(deliver(w, e)).rejects.toThrow(/list unavailable/);
+    expect(before(w)).toBe(snap); expect(w.clerkWrites()).toBe(0);
+  });
+});
