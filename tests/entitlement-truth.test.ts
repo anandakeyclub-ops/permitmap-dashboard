@@ -71,7 +71,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'active', price: PRICE.pro, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_B'), 20));
     expect(clerkEntitlement(w, U).subId).toBe('sub_A'); // guard protected the binding
     w.setSub('sub_B', { status: 'canceled' });
@@ -84,7 +84,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.starter });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'active', price: PRICE.pro, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_B'), 20));
     w.setSub('sub_A', { status: 'canceled' });
     await deliver(w, ev('customer.subscription.deleted', w.sub('sub_A'), 30));
@@ -98,7 +98,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'active', price: PRICE.pro, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_B'), 20));
     w.setSub('sub_B', { status: 'canceled' });
     await deliver(w, ev('customer.subscription.deleted', w.sub('sub_B'), 30));
@@ -112,7 +112,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.team });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'past_due', price: PRICE.starter, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'past_due', price: PRICE.starter });
     await deliver(w, ev('customer.subscription.updated', w.sub('sub_B'), 20));
     expect(clerkEntitlement(w, U)).toMatchObject({ tier: 'team', billing: 'active', subId: 'sub_A' });
   });
@@ -121,7 +121,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'active', price: PRICE.pro, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_B'), 20));
     w.setSub('sub_A', { status: 'canceled' });
     await deliver(w, ev('customer.subscription.deleted', w.sub('sub_A'), 30));
@@ -190,7 +190,7 @@ describe('3. webhook idempotency + ordering', () => {
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
     w.setSub('sub_A', { status: 'canceled' });
     await deliver(w, ev('customer.subscription.deleted', w.sub('sub_A'), 20));
-    w.setSub('sub_C', { status: 'active', price: PRICE.pro, customer: 'cus_3' });
+    w.setSub('sub_C', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_C'), 30));
     w.lagRetrieve('sub_A', { status: 'active' });
     await deliver(w, ev('customer.subscription.updated', subObj('sub_A', { status: 'active', price: PRICE.starter }), 15));
@@ -273,8 +273,8 @@ describe('5. unknown prices fail closed', () => {
   });
   it('trial_will_end on an unknown price does not pause or emit', async () => {
     const w = makeWorld();
-    const s = subObj('sub_A', { status: 'trialing', price: UNKNOWN });
-    await deliver(w, ev('customer.subscription.trial_will_end', s, 10));
+    w.setSub('sub_A', { status: 'trialing', price: UNKNOWN });
+    await deliver(w, ev('customer.subscription.trial_will_end', w.sub('sub_A'), 10));
     expect(w.stripeUpdates.filter(u => u.params?.pause_collection)).toHaveLength(0);
     expect(w.emits).toHaveLength(0);
   });

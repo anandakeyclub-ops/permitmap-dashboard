@@ -95,7 +95,7 @@ function clerkWith(publicMetadata: Record<string, any> | null) {
 describe('webhook duplicate backstop', () => {
   it('REFUSES to overwrite when a DIFFERENT active subscription is already bound → alert, binding protected', async () => {
     const s = webhookStripe('sub_new');
-    const clerk = clerkWith({ billing_status: 'active', stripe_subscription_id: 'sub_original', tier: 'pro' });
+    const clerk = clerkWith({ stripe_customer_id: 'cus_new', billing_status: 'active', stripe_subscription_id: 'sub_original', tier: 'pro' });
     const alert = vi.fn();
     const body = evt('customer.subscription.created', { id: 'sub_new', customer: 'cus_new', metadata: { clerk_user_id: 'user_dup' }, items: { data: [{ price: { id: PRO } }] } });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
@@ -109,7 +109,7 @@ describe('webhook duplicate backstop', () => {
 
   it('PROVISIONS normally on the SAME sub id (trial→paid / re-delivery is not a duplicate)', async () => {
     const s = webhookStripe('sub_same');
-    const clerk = clerkWith({ billing_status: 'active', stripe_subscription_id: 'sub_same', tier: 'pro' });
+    const clerk = clerkWith({ stripe_customer_id: 'cus_new', billing_status: 'active', stripe_subscription_id: 'sub_same', tier: 'pro' });
     const alert = vi.fn();
     const body = evt('customer.subscription.updated', { id: 'sub_same', customer: 'cus_new', metadata: { clerk_user_id: 'user_dup' }, items: { data: [{ price: { id: PRO } }] } });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
@@ -120,7 +120,7 @@ describe('webhook duplicate backstop', () => {
 
   it('PROVISIONS after a prior CANCELLED sub (resubscribe is not a duplicate)', async () => {
     const s = webhookStripe('sub_new2');
-    const clerk = clerkWith({ billing_status: 'cancelled', stripe_subscription_id: 'sub_old', tier: 'cancelled' });
+    const clerk = clerkWith({ stripe_customer_id: 'cus_new', billing_status: 'cancelled', stripe_subscription_id: 'sub_old', tier: 'cancelled' });
     const alert = vi.fn();
     const body = evt('customer.subscription.created', { id: 'sub_new2', customer: 'cus_new', metadata: { clerk_user_id: 'user_dup' }, items: { data: [{ price: { id: PRO } }] } });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });

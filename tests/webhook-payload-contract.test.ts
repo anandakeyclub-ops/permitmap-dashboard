@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { checkEventContract, expectedSubscriptionId, summarize } from '../scripts/forensics/webhook-payload-contract-core';
 import { makeWorld, PRICE } from './_entitlement-harness';
 
-const users = () => new Map<string, Record<string, any>>([['user_1', {}]]);
+const users = () => new Map<string, Record<string, any>>([['user_1', { stripe_customer_id: 'cus_1' }]]);
 const run = (w: any, ev: any) => checkEventContract(ev, { stripeRead: w.stripe, clerkUsers: users() });
 const E = (type: string, object: any, api = '2026-03-25.dahlia', id = `evt_${Math.random()}`) => ({ id, type, api_version: api, created: 1, data: { object } });
 const world = () => { const w = makeWorld(); w.setSub('sub_A', { status: 'active', price: PRICE.pro }); return w; };

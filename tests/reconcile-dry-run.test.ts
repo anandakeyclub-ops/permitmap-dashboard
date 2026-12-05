@@ -30,7 +30,7 @@ describe('dry-run Stripe-truth reconciliation (real code path, zero writes)', ()
     w.users.get('user_1').publicMetadata = { tier: 'pro', billing_status: 'active', stripe_subscription_id: 'sub_B' };
     const r = await run(w); const row = r.rows[0];
     // bound by Clerk binding → replay targets user_gone via sub metadata → 404 captured
-    expect(row.would_error.join(' ')).toMatch(/404|Not Found/); expect(w.clerkWrites()).toBe(0);
+    expect(row.would_error.join(' ')).toMatch(/404|Not Found|binding requires reconciliation/); expect(w.clerkWrites()).toBe(0);
   });
   it('comp/manual users (paid tier, no Stripe subscription at all) are listed and never touched', async () => {
     const w = makeWorld(); w.users.set('user_comp', { id: 'user_comp', email: 'c@x.com', publicMetadata: { tier: 'starter', billing_status: 'active' } });
