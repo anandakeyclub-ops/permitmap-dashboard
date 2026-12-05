@@ -562,7 +562,7 @@ export async function handleStripeEvent(
 export async function handleWebhook(deps: {
   stripe: StripeLike; clerk: ClerkLike; body: string; sig: string; secret: string; emit: Emit; alert: Alert;
   // Optional owner-only quarantine receipt for binding holds (lib/quarantine.ts). Absent => behavior unchanged.
-  quarantine?: { record: (r: { eventId: string | null; eventType: string | null; reason: string; subscriptionId?: string; customerId?: string }) => Promise<void> };
+  quarantine?: { record: (r: { eventId: string | null; eventType: string | null; reason: string; subscriptionId?: string; customerId?: string }) => Promise<void | { identified: boolean }> };
 }): Promise<{ status: number; body: any }> {
   let event: any;
   try {
@@ -578,7 +578,9 @@ export async function handleWebhook(deps: {
     if (err instanceof BindingHoldError && deps.quarantine) {
       // A receipt is best-effort ADDITIONAL visibility: the response is 500 either way (never a false acknowledgement),
       // and a persistence failure is itself alerted, never swallowed silently.
-      try { await deps.quarantine.record({ eventId: event?.id ?? null, eventType: event?.type ?? null, reason: err.reason, subscriptionId: err.subscriptionId, customerId: err.customerId }); }
+      try { const q = await deps.quarantine.record({ eventId: event?.id ?? null, eventType: event?.type ?? null, reason: err.reason, subscriptionId: err.subscriptionId, customerId: err.customerId });
+        // Unidentifiable holds are stored as their own row and raised for the owner; they are never merged or hidden.
+        if (q && q.identified === false) deps.alert('quarantine_unidentified_event', { reason: err.reason, type: typeof event?.type === 'string' ? event.type.slice(0, 64) : undefined }); }
       catch { deps.alert('quarantine_persist_failed', { id: event?.id, reason: err.reason }); }
     }
     return { status: 500, body: { error: err?.message } };

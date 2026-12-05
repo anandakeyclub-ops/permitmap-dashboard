@@ -2,7 +2,7 @@
 // is wired to a live store (no suitable existing durable store/role exists in this repo; see docs/binding-hold-quarantine.md).
 // A receipt is VISIBILITY only: it never mutates entitlements, never auto-resolves or replays, and the webhook still
 // answers 500 so Stripe retries. Stores sanitized ids/codes only: never raw payloads, emails, names or tokens.
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export const HOLD_REASONS = new Set([
   'fresh_read_mismatch', 'customer_mismatch', 'metadata_identity_conflict', 'fresh_identity_absent',
@@ -10,7 +10,10 @@ export const HOLD_REASONS = new Set([
   'invoice_subscription_ref_conflict', 'invoice_subscription_ref_malformed',
   'invoice_retrieved_subscription_mismatch', 'invoice_customer_mismatch',
 ]);
-const STRIPE_ID = /^(evt|sub|cus|in)_[A-Za-z0-9]{1,64}$/;
+// Field-specific: a customer id is never accepted as an event id, an event id never as a subscription id, etc.
+const EVENT_ID = /^evt_[A-Za-z0-9]{1,64}$/;
+const SUB_ID = /^sub_[A-Za-z0-9]{1,64}$/;
+const CUS_ID = /^cus_[A-Za-z0-9]{1,64}$/;
 const EVENT_TYPE = /^[a-z_]+(\.[a-z_]+){1,3}$/;
 const clean = (v: unknown, re: RegExp): string | null => (typeof v === 'string' && re.test(v) ? v : null);
 
@@ -18,6 +21,7 @@ export interface QuarantineInput { eventId: string | null; eventType: string | n
 export interface QuarantineRecord {
   key: string; event_id: string | null; event_type: string | null; reason: string;
   subscription_id: string | null; customer_id: string | null;
+  identified: boolean; // false => no valid event/subscription/customer id: kept as its own row, never merged with another event
   first_seen: string; last_seen: string; retry_count: number; status: 'open';
 }
 export interface QuarantineStore {
@@ -30,17 +34,21 @@ export class ForbiddenError extends Error { constructor() { super('forbidden'); 
 
 export function sanitize(i: QuarantineInput): Omit<QuarantineRecord, 'first_seen' | 'last_seen' | 'retry_count'> {
   const reason = HOLD_REASONS.has(i.reason) ? i.reason : 'unclassified';
-  const event_id = clean(i.eventId, STRIPE_ID), event_type = clean(i.eventType, EVENT_TYPE);
-  const subscription_id = clean(i.subscriptionId, STRIPE_ID), customer_id = clean(i.customerId, STRIPE_ID);
-  // Idempotency key = same event + same reason (Stripe retries of one event collapse into one row). Without an event id
-  // fall back to the sanitized object ids so unidentified retries still collapse rather than multiply.
-  const key = createHash('sha256').update([event_id ?? '', reason, event_id ? '' : `${subscription_id ?? ''}|${customer_id ?? ''}`].join('|')).digest('hex').slice(0, 32);
-  return { key, event_id, event_type, reason, subscription_id, customer_id, status: 'open' };
+  const event_id = clean(i.eventId, EVENT_ID), event_type = clean(i.eventType, EVENT_TYPE);
+  const subscription_id = clean(i.subscriptionId, SUB_ID), customer_id = clean(i.customerId, CUS_ID);
+  const identified = !!(event_id || subscription_id || customer_id);
+  const h = (...p: unknown[]) => createHash('sha256').update(p.map(x => (typeof x === 'string' ? x : '')).join('|')).digest('hex').slice(0, 32);
+  let key: string;
+  if (event_id) key = h('e', event_id, reason);                                   // Stripe retries of one event collapse
+  else if (subscription_id || customer_id) key = h('o', subscription_id, customer_id, event_type, reason);
+  else if ([i.eventId, i.subscriptionId, i.customerId].some(x => typeof x === 'string' && x)) key = h('m', i.eventId, i.subscriptionId, i.customerId, i.eventType, reason); // one-way hash of the malformed raw ids: identical retries collapse, distinct ones stay apart, raw text is never stored
+  else key = randomUUID().replace(/-/g, '');                                     // nothing to identify it by: never merged with another event
+  return { key, event_id, event_type, reason, subscription_id, customer_id, identified, status: 'open' };
 }
 
 // Persistence failure PROPAGATES (callers must keep answering 500); it is never turned into an acknowledgement.
 export function makeQuarantineSink(store: QuarantineStore, clock: () => Date = () => new Date()) {
-  return { record: async (i: QuarantineInput) => { await store.upsert(sanitize(i), clock().toISOString()); } };
+  return { record: async (i: QuarantineInput): Promise<{ identified: boolean }> => { const r = sanitize(i); await store.upsert(r, clock().toISOString()); return { identified: r.identified }; } };
 }
 
 // Owner-only read: explicit role AND the configured owner org; anything else is denied.

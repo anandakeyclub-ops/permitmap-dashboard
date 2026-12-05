@@ -23,6 +23,7 @@ create table binding_hold_quarantine (
   event_id text, event_type text, reason text not null,
   subscription_id text, customer_id text,
   first_seen timestamptz not null, last_seen timestamptz not null,
+  identified boolean not null default true,
   retry_count integer not null default 1, status text not null default 'open' check (status = 'open')
 );
 alter table binding_hold_quarantine enable row level security;   -- no policies: service role only

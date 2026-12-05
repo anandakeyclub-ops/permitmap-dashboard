@@ -18,7 +18,7 @@ describe('binding-hold quarantine receipt', () => {
     const r = await run(w, ev('customer.subscription.updated', w.sub('sub_C'), 10), makeQuarantineSink(store, () => new Date('2026-12-05T12:00:00Z')));
     expect(r.status).toBe(500);
     const rows = await store.list(); expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ event_type: 'customer.subscription.updated', reason: 'unproven_binding', subscription_id: 'sub_C', customer_id: 'cus_1', retry_count: 1, status: 'open', first_seen: '2026-12-05T12:00:00.000Z' });
+    expect(rows[0]).toMatchObject({ event_type: 'customer.subscription.updated', reason: 'unproven_binding', subscription_id: 'sub_C', customer_id: 'cus_1', identified: true, retry_count: 1, status: 'open', first_seen: '2026-12-05T12:00:00.000Z' });
     expect(w.clerkWrites()).toBe(0); expect(w.stripeUpdates).toEqual([]); expect(w.emits).toEqual([]); expect(JSON.stringify([...w.users.entries()])).toBe(snap);
     expect(JSON.stringify(rows)).not.toMatch(/@|user_other|user_1|secret|token/i);
   });
@@ -49,8 +49,37 @@ describe('binding-hold quarantine receipt', () => {
   });
   it('redaction: malformed ids/types become null, unknown reasons become unclassified, no raw text survives', () => {
     const s = sanitize({ eventId: 'evt_1; DROP', eventType: 'x@y.com', reason: 'free text with a@b.com', subscriptionId: 'sub_ok1', customerId: 'cus bad' });
-    expect(s).toMatchObject({ event_id: null, event_type: null, reason: 'unclassified', subscription_id: 'sub_ok1', customer_id: null });
+    expect(s).toMatchObject({ event_id: null, event_type: null, reason: 'unclassified', subscription_id: 'sub_ok1', customer_id: null, identified: true });
     expect(JSON.stringify(s)).not.toMatch(/@|DROP|free text/);
+  });
+  it('field-specific ids: swapped prefixes are rejected, not accepted under another field', () => {
+    const s = sanitize({ eventId: 'cus_Synthetic', eventType: 'invoice.paid', reason: 'unproven_binding', subscriptionId: 'evt_Synthetic', customerId: 'sub_Synthetic' });
+    expect(s).toMatchObject({ event_id: null, subscription_id: null, customer_id: null, identified: false });
+    const ok = sanitize({ eventId: 'evt_1', eventType: 'invoice.paid', reason: 'unproven_binding', subscriptionId: 'sub_1', customerId: 'cus_1' });
+    expect(ok).toMatchObject({ event_id: 'evt_1', subscription_id: 'sub_1', customer_id: 'cus_1', identified: true });
+  });
+  it('unidentifiable events are not coalesced: distinct malformed ids stay separate, identical retries collapse, absent ids never merge; all alerted and 500', async () => {
+    const store = memoryQuarantineStore(); const q = makeQuarantineSink(store);
+    const r = (eventId: any) => q.record({ eventId, eventType: 'invoice.paid', reason: 'unproven_binding' });
+    await r('bad one'); await r('bad two'); await r('bad one');          // 2 distinct malformed, 1 repeat
+    await r(null); await r(null);                                          // nothing to identify: separate rows
+    const rows = await store.list(); expect(rows).toHaveLength(4);
+    expect(rows.every(x => x.identified === false && x.event_id === null)).toBe(true);
+    expect(rows.find(x => x.retry_count === 2)).toBeTruthy();
+    expect(JSON.stringify(rows)).not.toMatch(/bad one|bad two/);
+  });
+  it('valid retry of the same event is stable; distinct valid events stay distinct', async () => {
+    const store = memoryQuarantineStore(); const q = makeQuarantineSink(store);
+    for (const id of ['evt_1', 'evt_1', 'evt_2']) await q.record({ eventId: id, eventType: 'invoice.paid', reason: 'unproven_binding', subscriptionId: 'sub_1', customerId: 'cus_1' });
+    const rows = await store.list(); expect(rows).toHaveLength(2); expect(rows.find(x => x.event_id === 'evt_1')!.retry_count).toBe(2);
+  });
+  it('handleWebhook: an unidentifiable hold still answers 500 and raises quarantine_unidentified_event', async () => {
+    const w = conflictWorld(); const store = memoryQuarantineStore();
+    const e = ev('customer.subscription.updated', w.sub('sub_C'), 10); (e as any).id = 'not an event id';
+    const bad = { ...w.sub('sub_C'), id: 'sub bad', customer: 'cus bad' }; (e as any).data.object = bad; w.subs.set('sub bad', bad);
+    const res = await run(w, e, makeQuarantineSink(store));
+    expect(res.status).toBe(500); expect(w.alerts.map(a => a.kind)).toContain('quarantine_unidentified_event');
+    expect(w.clerkWrites()).toBe(0); expect((await store.list())[0]).toMatchObject({ identified: false });
   });
   it('reads are owner-only: other roles, wrong org, no actor and unset owner org are denied', async () => {
     const store = memoryQuarantineStore(); await makeQuarantineSink(store).record({ eventId: 'evt_1', eventType: 'invoice.paid', reason: 'unproven_binding' });
