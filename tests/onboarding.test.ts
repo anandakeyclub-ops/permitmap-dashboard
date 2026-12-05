@@ -115,7 +115,7 @@ const emit = async () => {};
 
 function fakeStripe(subMeta: any, price = 'price_1TMtStIgaDPbFgUVPFOUjBMW') {
   return {
-    subscriptions: { retrieve: vi.fn(async () => ({ items: { data: [{ price: { id: price } }] }, metadata: subMeta, status: 'active', customer: 'cus_1' })), update: vi.fn(async () => ({})) },
+    subscriptions: { retrieve: vi.fn(async (id: string) => ({ id, items: { data: [{ price: { id: price } }] }, metadata: subMeta, status: 'active', customer: 'cus_1' })), update: vi.fn(async () => ({})) },
     customers: { retrieve: vi.fn(async () => ({ email: 'a@x.com' })), update: vi.fn(async () => ({})) },
     webhooks: { constructEvent: vi.fn((b: string) => JSON.parse(b)) },
   };
@@ -130,7 +130,7 @@ function fakeClerk(publicMetadata: Record<string, any>) {
 it('webhook stamps onboarding_complete=false + state=incomplete for a new paid sub with no county (Belman prevented)', async () => {
   const s = fakeStripe({ clerk_user_id: 'user_1' });  // no county in metadata
   const clerk = fakeClerk({});                          // no prior selections
-  const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', metadata: { clerk_user_id: 'user_1' }, id: 'cs_1' });
+  const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', metadata: { clerk_user_id: 'user_1' }, client_reference_id: 'user_1', id: 'cs_1' });
   const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert: vi.fn() });
   expect(r.status).toBe(200);
   expect(clerk.updateUserMetadata).toHaveBeenCalledWith('user_1', { publicMetadata: expect.objectContaining({ tier: 'pro', onboarding_complete: false, onboarding_state: ONBOARDING_STATES.INCOMPLETE }) });
@@ -139,7 +139,7 @@ it('webhook stamps onboarding_complete=false + state=incomplete for a new paid s
 it('webhook writes selected_counties (not allowed_counties) + completes when county+trades present', async () => {
   const s = fakeStripe({ clerk_user_id: 'user_1', county: 'palm_beach' });
   const clerk = fakeClerk({ selected_trades: ['roofing'] });  // trades already chosen
-  const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', metadata: { clerk_user_id: 'user_1', county: 'palm_beach' }, id: 'cs_1' });
+  const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', metadata: { clerk_user_id: 'user_1', county: 'palm_beach' }, client_reference_id: 'user_1', id: 'cs_1' });
   const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert: vi.fn() });
   expect(r.status).toBe(200);
   const payload = (clerk.updateUserMetadata as any).mock.calls[0][1].publicMetadata;
