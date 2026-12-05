@@ -515,6 +515,10 @@ export async function handleStripeEvent(
     // the owner is proven from Clerk's customer binding.
     const sub = await currentSubscription(stripe, evSub, alert);
     await verifiedBinding(clerk, alert, sub);
+    // The interlock only applies to a subscription that is STILL trialing per the fresh read. A stale event for a
+    // subscription that already converted/ended (active, past_due, canceled, unknown...) must never pause billing or
+    // emit trial_* lifecycle events: no write, no emit.
+    if (sub.status !== 'trialing') return;
     const tier = tierForSubscription(sub);
     if (!tier) { alert('unknown_price', { subscription_id: sub.id, customer_id: sub.customer, price_ids: (sub.items?.data || []).map((i: any) => i?.price?.id) }); return; }
     const custId = sub.customer as string;

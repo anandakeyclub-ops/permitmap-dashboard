@@ -207,3 +207,37 @@ describe('shared binding hold — invoice boundary', () => {
     expect(before(w)).toBe(snap); expect(w.clerkWrites()).toBe(0);
   });
 });
+
+// ── Stale trial_will_end (ChatGPT review of 47a29290): only a subscription still `trialing` per the FRESH read may be
+// paused or emit trial_* events.
+describe('trial_will_end only acts on a still-trialing subscription', () => {
+  const trialEv = (w: W, s: string, extra: any = {}) => {
+    w.setSub('sub_T', { status: s, price: PRICE.pro });
+    const e = ev('customer.subscription.trial_will_end', { ...w.sub('sub_T'), status: 'trialing', ...extra }, 10); // stale event says trialing
+    return e;
+  };
+  for (const status of ['active', 'canceled', 'past_due', 'unpaid', 'incomplete_expired', 'paused', 'mystery_status']) {
+    it(`fresh status ${status} with incomplete onboarding → no pause, no emit, no write`, async () => {
+      const w = world(); const e = trialEv(w, status); const snap = before(w);
+      await deliver(w, e);
+      expect(w.stripeUpdates).toEqual([]); expect(w.emits).toEqual([]); expect(w.clerkWrites()).toBe(0); expect(before(w)).toBe(snap);
+    });
+  }
+  it('fresh status active with COMPLETE onboarding → no false trial_product_ready', async () => {
+    const w = world(); Object.assign(w.users.get('user_1').publicMetadata, { selected_counties: ['marion'], selected_trades: ['roofing'], delivery_email: 'x@co.com' });
+    await deliver(w, trialEv(w, 'active')); expect(w.emits).toEqual([]); expect(w.stripeUpdates).toEqual([]);
+  });
+  it('control: genuinely trialing + incomplete onboarding still pauses and emits the interlock', async () => {
+    const w = world(); await deliver(w, trialEv(w, 'trialing'));
+    expect(w.stripeUpdates.some(u => u.params?.pause_collection)).toBe(true);
+    expect(w.emits.map(x => x.name)).toContain('billing_interlock_triggered');
+  });
+  it('control: genuinely trialing + complete onboarding emits trial_product_ready, no pause', async () => {
+    const w = world(); Object.assign(w.users.get('user_1').publicMetadata, { selected_counties: ['marion'], selected_trades: ['roofing'], delivery_email: 'x@co.com' });
+    await deliver(w, trialEv(w, 'trialing')); expect(w.emits.map(x => x.name)).toEqual(['trial_product_ready']); expect(w.stripeUpdates).toEqual([]);
+  });
+  it('control: already paused trial is a strict no-op', async () => {
+    const w = world(); w.setSub('sub_T', { status: 'trialing', price: PRICE.pro, pause_collection: { behavior: 'void' } });
+    await deliver(w, ev('customer.subscription.trial_will_end', w.sub('sub_T'), 10)); expect(w.stripeUpdates).toEqual([]); expect(w.emits).toEqual([]);
+  });
+});
