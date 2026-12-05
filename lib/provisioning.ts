@@ -391,7 +391,21 @@ export async function handleStripeEvent(
     const subId = s.subscription as string; const custId = s.customer as string;
     if (subId && custId) {
       const sub = await stripe.subscriptions.retrieve(subId);
-      const clerkUserId = resolveClerkUserId(s.metadata, s.client_reference_id) || resolveClerkUserId(sub.metadata, null);
+      // Never allow checkout metadata to silently replace the subscription owner.
+      // This guard is deliberately limited to the checkout event; legacy/unresolved
+      // identity requires independent reconciliation, not email-based reassignment.
+      const sessionUser = s.metadata?.clerk_user_id;
+      const subscriptionUser = sub?.metadata?.clerk_user_id;
+      const referenceUser = typeof s.client_reference_id === 'string' && /^user_[A-Za-z0-9]+$/.test(s.client_reference_id)
+        ? s.client_reference_id : null;
+      if (typeof subId !== 'string' || typeof custId !== 'string' ||
+          sub?.id !== subId || sub?.customer !== custId ||
+          typeof sessionUser !== 'string' || !/^user_[A-Za-z0-9]+$/.test(sessionUser) ||
+          sessionUser !== subscriptionUser || sessionUser !== referenceUser) {
+        alert('checkout_identity_hold', { reason: 'unverified_or_conflicting_binding' });
+        throw new Error('checkout identity requires reconciliation');
+      }
+      const clerkUserId = sessionUser;
       const county = resolveSelectedCounty(s.metadata) || resolveSelectedCounty(sub.metadata);
       const r = await reconcileSubscription(stripe, clerk, alert, { ...sub, id: sub.id || subId, customer: sub.customer || custId },
         { email, clerkUserId, county, useEventSnapshot: true, ...ctx });

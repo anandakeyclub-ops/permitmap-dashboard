@@ -23,7 +23,7 @@ function fakeStripe(subMeta: any = {}, price = PRICE_TEAM) {
   return {
     _customersUpdate: customersUpdate, _subsUpdate: subsUpdate,
     subscriptions: {
-      retrieve: vi.fn(async (_id: string) => ({ items: { data: [{ price: { id: price } }] }, metadata: subMeta, status: 'trialing', customer: 'cus_1' })),
+      retrieve: vi.fn(async (_id: string) => ({ id: _id, items: { data: [{ price: { id: price } }] }, metadata: subMeta, status: 'trialing', customer: 'cus_1' })),
       update: subsUpdate,
     },
     customers: {
@@ -105,7 +105,7 @@ describe('webhook', () => {
   it('provisions by Clerk user_id (metadata) and back-stamps Stripe metadata → 200', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_meta' });
     const clerk = fakeClerk(); const alert = vi.fn();
-    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_meta' }, client_reference_id: null, id: 'cs_1' });
+    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_meta' }, client_reference_id: 'user_meta', id: 'cs_1' });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     expect(r.status).toBe(200);
     expect(clerk.updateUserMetadata).toHaveBeenCalledWith('user_meta', { publicMetadata: expect.objectContaining({ tier: 'team', counties_allowed: 99, billing_status: 'active' }) });
@@ -114,20 +114,23 @@ describe('webhook', () => {
     expect(clerk.createUser).not.toHaveBeenCalled();
   });
 
-  it('legacy event without clerk id → safe email fallback (create) + identity alert → 200', async () => {
+  it('legacy checkout without clerk id → HOLD, no email-based account creation', async () => {
     const s = fakeStripe({});  // no clerk_user_id in sub metadata
     const clerk = fakeClerk(); const alert = vi.fn();
     const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'legacy@x.com', metadata: {}, client_reference_id: null, id: 'cs_1' });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
-    expect(r.status).toBe(200);
-    expect(alert).toHaveBeenCalledWith('identity_missing_at_checkout', expect.anything());
-    expect(clerk.createUser).toHaveBeenCalled();  // no existing user → created by email
+    expect(r.status).toBe(500);
+    expect(alert).toHaveBeenCalledWith('checkout_identity_hold', expect.anything());
+    expect(clerk.createUser).not.toHaveBeenCalled();
+    expect(clerk.updateUserMetadata).not.toHaveBeenCalled();
+    expect(s._customersUpdate).not.toHaveBeenCalled();
+    expect(s._subsUpdate).not.toHaveBeenCalled();
   });
 
   it('idempotent: existing user updated (not duplicated) on repeated delivery', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_meta' });
     const clerk = fakeClerk(); const alert = vi.fn();
-    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_meta' }, client_reference_id: null, id: 'cs_1' });
+    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_meta' }, client_reference_id: 'user_meta', id: 'cs_1' });
     await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     expect(clerk.createUser).not.toHaveBeenCalled();          // never creates a duplicate
@@ -141,7 +144,7 @@ describe('webhook', () => {
     const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: null, customer_details: {}, metadata: {}, client_reference_id: null, id: 'cs_1' });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     expect(r.status).toBeGreaterThanOrEqual(400);            // non-2xx → Stripe retries
-    expect(alert).toHaveBeenCalledWith('no_email_no_identity', expect.anything());
+    expect(alert).toHaveBeenCalledWith('checkout_identity_hold', expect.anything());
   });
 
   it('CTA helper: signed-in → POSTs /api/checkout and navigates to the returned url', async () => {
@@ -167,7 +170,7 @@ describe('webhook (charge safety)', () => {
     const s: any = fakeStripe({ clerk_user_id: 'user_meta' });
     s.subscriptions.create = vi.fn(); s.checkout = { sessions: { create: vi.fn() } };
     const clerk = fakeClerk(); const alert = vi.fn();
-    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_meta' }, client_reference_id: null, id: 'cs_1' });
+    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_meta' }, client_reference_id: 'user_meta', id: 'cs_1' });
     await handleWebhook({ stripe: s, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     expect(s.subscriptions.create).not.toHaveBeenCalled();
     expect(s.checkout.sessions.create).not.toHaveBeenCalled();
@@ -207,7 +210,7 @@ describe('trial & pricing invariants', () => {
   it('(4) trialing subscription is provisioned immediately (billing_status active) on checkout.session.completed', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_t' });  // subscriptions.retrieve → status 'trialing'
     const clerk = fakeClerk(); const alert = vi.fn();
-    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_t' }, client_reference_id: null, id: 'cs_1' });
+    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_t' }, client_reference_id: 'user_t', id: 'cs_1' });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     expect(r.status).toBe(200);
     expect(clerk.updateUserMetadata).toHaveBeenCalledWith('user_t', { publicMetadata: expect.objectContaining({ tier: 'team', counties_allowed: 99, billing_status: 'active' }) });
@@ -217,7 +220,7 @@ describe('trial & pricing invariants', () => {
     const clerk = fakeClerk(); const alert = vi.fn();
     const sTrial = fakeStripe({ clerk_user_id: 'user_t' });   // team price
     const sPaid = fakeStripe({ clerk_user_id: 'user_t' });    // same team price on conversion
-    const trialBody = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_t' }, client_reference_id: null, id: 'cs_1' });
+    const trialBody = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_t' }, client_reference_id: 'user_t', id: 'cs_1' });
     const paidBody = evt('invoice.payment_succeeded', { subscription: 'sub_1', amount_paid: 29900, customer_email: 'a@x.com', id: 'in_1' });
     await handleWebhook({ stripe: sTrial as any, clerk: clerk as any, body: trialBody, sig: 'x', secret: 'sec', emit, alert });
     await handleWebhook({ stripe: sPaid as any, clerk: clerk as any, body: paidBody, sig: 'x', secret: 'sec', emit, alert });
@@ -248,14 +251,14 @@ describe('county entitlement provisioning', () => {
   it('Pro checkout.session.completed with a selected county → selected_counties=[county]', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_p' }, PRICE_PRO);   // retrieved sub → pro
     const clerk = fakeClerk(); const alert = vi.fn();
-    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'm@x.com', metadata: { clerk_user_id: 'user_p', county: 'Marion' }, client_reference_id: null, id: 'cs_1' });
+    const body = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'm@x.com', metadata: { clerk_user_id: 'user_p', county: 'Marion' }, client_reference_id: 'user_p', id: 'cs_1' });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     expect(r.status).toBe(200);
     expect(clerk.updateUserMetadata).toHaveBeenCalledWith('user_p', { publicMetadata: expect.objectContaining({ tier: 'pro', counties_allowed: 5, selected_counties: ['marion'], billing_status: 'active' }) });
   });
 
   it('Pro trialing customer.subscription.created with a selected county → selected_counties=[county]', async () => {
-    const s = fakeStripe({});   // customers.retrieve provides fallback email
+    const s = fakeStripe({ clerk_user_id: 'user_p', county: 'Marion' }, PRICE_PRO); // current Stripe snapshot matches intended tier
     const clerk = fakeClerk(); const alert = vi.fn();
     const body = evt('customer.subscription.created', { id: 'sub_9', customer: 'cus_1', status: 'trialing', items: { data: [{ price: { id: PRICE_PRO } }] }, metadata: { clerk_user_id: 'user_p', county: 'Marion' } });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
@@ -274,7 +277,7 @@ describe('county entitlement provisioning', () => {
   });
 
   it('Pro without a selected county → does NOT clobber (no selected_counties written)', async () => {
-    const s = fakeStripe({});
+    const s = fakeStripe({ clerk_user_id: 'user_p' }, PRICE_PRO);
     const clerk = fakeClerk(); const alert = vi.fn();
     const body = evt('customer.subscription.created', { id: 'sub_9', customer: 'cus_1', status: 'trialing', items: { data: [{ price: { id: PRICE_PRO } }] }, metadata: { clerk_user_id: 'user_p' } });
     await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
