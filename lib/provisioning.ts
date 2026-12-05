@@ -265,9 +265,13 @@ const asId = (v: any): string | null => (typeof v === 'string' && v) ? v : (v &&
 // Shared binding HOLD: no Clerk/Stripe write, no emit, no promotion. Alerts (ids only, no PII) and
 // throws so the webhook returns 500 and Stripe keeps retrying until the owner reconciles. A
 // previously granted entitlement is left untouched.
+export class BindingHoldError extends Error {
+  constructor(public reason: string, public subscriptionId?: string, public customerId?: string) { super('subscription binding requires reconciliation'); this.name = 'BindingHoldError'; }
+}
 function bindingHold(alert: Alert, reason: string, sub: any): never {
-  alert('subscription_binding_hold', { reason, subscription_id: sub?.id, customer_id: asId(sub?.customer) ?? sub?.customer });
-  throw new Error('subscription binding requires reconciliation');
+  const customerId = asId(sub?.customer) ?? (typeof sub?.customer === 'string' ? sub.customer : undefined) ?? undefined;
+  alert('subscription_binding_hold', { reason, subscription_id: sub?.id, customer_id: customerId });
+  throw new BindingHoldError(reason, typeof sub?.id === 'string' ? sub.id : undefined, customerId);
 }
 
 async function currentSubscription(stripe: StripeLike, eventSub: any, alert: Alert): Promise<any> {
@@ -557,6 +561,8 @@ export async function handleStripeEvent(
 // (Stripe retries; provisioning is idempotent), 200 handled. Never silent.
 export async function handleWebhook(deps: {
   stripe: StripeLike; clerk: ClerkLike; body: string; sig: string; secret: string; emit: Emit; alert: Alert;
+  // Optional owner-only quarantine receipt for binding holds (lib/quarantine.ts). Absent => behavior unchanged.
+  quarantine?: { record: (r: { eventId: string | null; eventType: string | null; reason: string; subscriptionId?: string; customerId?: string }) => Promise<void> };
 }): Promise<{ status: number; body: any }> {
   let event: any;
   try {
@@ -569,6 +575,12 @@ export async function handleWebhook(deps: {
     await handleStripeEvent(deps.stripe, deps.clerk, event, { emit: deps.emit, alert: deps.alert });
   } catch (err: any) {
     deps.alert('webhook_processing_error', { type: event?.type, id: event?.id, message: err?.message });
+    if (err instanceof BindingHoldError && deps.quarantine) {
+      // A receipt is best-effort ADDITIONAL visibility: the response is 500 either way (never a false acknowledgement),
+      // and a persistence failure is itself alerted, never swallowed silently.
+      try { await deps.quarantine.record({ eventId: event?.id ?? null, eventType: event?.type ?? null, reason: err.reason, subscriptionId: err.subscriptionId, customerId: err.customerId }); }
+      catch { deps.alert('quarantine_persist_failed', { id: event?.id, reason: err.reason }); }
+    }
     return { status: 500, body: { error: err?.message } };
   }
   return { status: 200, body: { received: true } };
