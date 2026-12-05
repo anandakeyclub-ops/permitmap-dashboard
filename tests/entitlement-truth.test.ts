@@ -71,7 +71,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'active', price: PRICE.pro, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_B'), 20));
     expect(clerkEntitlement(w, U).subId).toBe('sub_A'); // guard protected the binding
     w.setSub('sub_B', { status: 'canceled' });
@@ -84,7 +84,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.starter });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'active', price: PRICE.pro, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_B'), 20));
     w.setSub('sub_A', { status: 'canceled' });
     await deliver(w, ev('customer.subscription.deleted', w.sub('sub_A'), 30));
@@ -98,7 +98,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'active', price: PRICE.pro, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_B'), 20));
     w.setSub('sub_B', { status: 'canceled' });
     await deliver(w, ev('customer.subscription.deleted', w.sub('sub_B'), 30));
@@ -112,7 +112,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.team });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'past_due', price: PRICE.starter, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'past_due', price: PRICE.starter });
     await deliver(w, ev('customer.subscription.updated', w.sub('sub_B'), 20));
     expect(clerkEntitlement(w, U)).toMatchObject({ tier: 'team', billing: 'active', subId: 'sub_A' });
   });
@@ -121,7 +121,7 @@ describe('2. duplicate subscriptions', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
-    w.setSub('sub_B', { status: 'active', price: PRICE.pro, customer: 'cus_2' });
+    w.setSub('sub_B', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_B'), 20));
     w.setSub('sub_A', { status: 'canceled' });
     await deliver(w, ev('customer.subscription.deleted', w.sub('sub_A'), 30));
@@ -146,7 +146,7 @@ describe('3. webhook idempotency + ordering', () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 5));
-    const inv = ev('invoice.payment_succeeded', { id: 'in_1', subscription: 'sub_A', amount_paid: 14900, customer_email: 'a@x.com' }, 10);
+    const inv = ev('invoice.payment_succeeded', { id: 'in_1', customer: 'cus_1', subscription: 'sub_A', amount_paid: 14900, customer_email: 'a@x.com' }, 10);
     await deliver(w, inv); await deliver(w, inv);
     expect(w.emits.filter(x => x.name === 'paid_subscription_started')).toHaveLength(1);
   });
@@ -190,7 +190,7 @@ describe('3. webhook idempotency + ordering', () => {
     await deliver(w, ev('customer.subscription.created', w.sub('sub_A'), 10));
     w.setSub('sub_A', { status: 'canceled' });
     await deliver(w, ev('customer.subscription.deleted', w.sub('sub_A'), 20));
-    w.setSub('sub_C', { status: 'active', price: PRICE.pro, customer: 'cus_3' });
+    w.setSub('sub_C', { status: 'active', price: PRICE.pro });
     await deliver(w, ev('customer.subscription.created', w.sub('sub_C'), 30));
     w.lagRetrieve('sub_A', { status: 'active' });
     await deliver(w, ev('customer.subscription.updated', subObj('sub_A', { status: 'active', price: PRICE.starter }), 15));
@@ -219,7 +219,7 @@ describe('4. payment failures', () => {
     await deliver(w, ev('customer.subscription.updated', w.sub('sub_A'), 30));
     expect(clerkEntitlement(w, U)).toMatchObject({ tier: 'cancelled', billing: 'unpaid' });
     w.setSub('sub_A', { status: 'active' });
-    await deliver(w, ev('invoice.payment_succeeded', { id: 'in_10', subscription: 'sub_A', amount_paid: 14900, customer_email: 'a@x.com' }, 40));
+    await deliver(w, ev('invoice.payment_succeeded', { id: 'in_10', customer: 'cus_1', subscription: 'sub_A', amount_paid: 14900, customer_email: 'a@x.com' }, 40));
     expect(clerkEntitlement(w, U)).toMatchObject({ tier: 'pro', billing: 'active' });
     expect(core(clerkEntitlement(w, U))).toEqual(truthEntitlement(w, U));
   });
@@ -227,7 +227,7 @@ describe('4. payment failures', () => {
   it('newer Stripe API shape (invoice.parent.subscription_details.subscription) is understood', async () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: PRICE.pro });
-    await deliver(w, ev('invoice.payment_succeeded', { id: 'in_1', amount_paid: 14900, customer_email: 'a@x.com', parent: { subscription_details: { subscription: 'sub_A' } } }, 10));
+    await deliver(w, ev('invoice.payment_succeeded', { id: 'in_1', customer: 'cus_1', amount_paid: 14900, customer_email: 'a@x.com', parent: { subscription_details: { subscription: 'sub_A' } } }, 10));
     expect(clerkEntitlement(w, U)).toMatchObject({ tier: 'pro', billing: 'active' });
   });
 
@@ -259,7 +259,7 @@ describe('5. unknown prices fail closed', () => {
   it('invoice.payment_succeeded on an unknown price: not provisioned', async () => {
     const w = makeWorld();
     w.setSub('sub_A', { status: 'active', price: UNKNOWN });
-    await deliver(w, ev('invoice.payment_succeeded', { id: 'in_1', subscription: 'sub_A', amount_paid: 100, customer_email: 'a@x.com' }, 10));
+    await deliver(w, ev('invoice.payment_succeeded', { id: 'in_1', customer: 'cus_1', subscription: 'sub_A', amount_paid: 100, customer_email: 'a@x.com' }, 10));
     expect(w.clerkWrites()).toBe(0);
   });
   it('an existing paying customer whose subscription flips to an unknown price is left unchanged (alerted, not silently re-tiered)', async () => {
@@ -273,8 +273,8 @@ describe('5. unknown prices fail closed', () => {
   });
   it('trial_will_end on an unknown price does not pause or emit', async () => {
     const w = makeWorld();
-    const s = subObj('sub_A', { status: 'trialing', price: UNKNOWN });
-    await deliver(w, ev('customer.subscription.trial_will_end', s, 10));
+    w.setSub('sub_A', { status: 'trialing', price: UNKNOWN });
+    await deliver(w, ev('customer.subscription.trial_will_end', w.sub('sub_A'), 10));
     expect(w.stripeUpdates.filter(u => u.params?.pause_collection)).toHaveLength(0);
     expect(w.emits).toHaveLength(0);
   });
@@ -301,7 +301,7 @@ describe('dangerous lifecycle sequences end in Stripe truth', () => {
     await deliver(w, ev('checkout.session.completed', { id: 'cs_1', subscription: 'sub_A', customer: 'cus_1', customer_email: 'a@x.com', client_reference_id: U, metadata: { clerk_user_id: U } }, 10));
     expect(clerkEntitlement(w, U)).toMatchObject({ tier: 'pro', billing: 'active' });
     w.setSub('sub_A', { status: 'active' });
-    await deliver(w, ev('invoice.payment_succeeded', { id: 'in_1', subscription: 'sub_A', amount_paid: 14900, customer_email: 'a@x.com' }, 20));
+    await deliver(w, ev('invoice.payment_succeeded', { id: 'in_1', customer: 'cus_1', subscription: 'sub_A', amount_paid: 14900, customer_email: 'a@x.com' }, 20));
     expect(clerkEntitlement(w, U)).toMatchObject({ tier: 'pro', billing: 'active', rawStatus: 'active' });
     w.setSub('sub_A', { status: 'canceled' });
     await deliver(w, ev('customer.subscription.deleted', w.sub('sub_A'), 30));

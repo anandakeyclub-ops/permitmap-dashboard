@@ -16,7 +16,7 @@ describe('checkout identity guard — no mutation on unverified binding', () => 
     ['missing reference', { client_reference_id: null }, {}],
   ] as const;
   async function run(patch: any, retrieved: any) {
-    const w = makeWorld();
+    const w = makeWorld({ bound: false });
     w.setSub('sub_A', { status: 'trialing', price: PRICE.pro });
     w.lagRetrieve('sub_A', retrieved);
     const customerWrite = vi.spyOn(w.stripe.customers, 'update');

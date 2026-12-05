@@ -259,39 +259,90 @@ async function emailFromCustomer(stripe: StripeLike, customerId: string): Promis
 // ── Subscription reconciliation (single path for every subscription-shaped event) ────────────
 // Re-reads the subscription from Stripe so a late/out-of-order event can never apply an OLD snapshot:
 // the CURRENT status decides entitlement.
-async function currentSubscription(stripe: StripeLike, eventSub: any): Promise<any> {
+const CLERK_ID = /^user_[A-Za-z0-9]+$/;
+const asId = (v: any): string | null => (typeof v === 'string' && v) ? v : (v && typeof v.id === 'string' ? v.id : null);
+
+// Shared binding HOLD: no Clerk/Stripe write, no emit, no promotion. Alerts (ids only, no PII) and
+// throws so the webhook returns 500 and Stripe keeps retrying until the owner reconciles. A
+// previously granted entitlement is left untouched.
+function bindingHold(alert: Alert, reason: string, sub: any): never {
+  alert('subscription_binding_hold', { reason, subscription_id: sub?.id, customer_id: asId(sub?.customer) ?? sub?.customer });
+  throw new Error('subscription binding requires reconciliation');
+}
+
+async function currentSubscription(stripe: StripeLike, eventSub: any, alert: Alert): Promise<any> {
   // If Stripe cannot be read this THROWS (→ webhook 500 → Stripe retries) rather than acting on a
   // possibly-stale snapshot: an out-of-date 'active' snapshot must never grant access.
   const fresh = await stripe.subscriptions.retrieve(eventSub.id);
-  if (fresh && fresh.id === eventSub.id && fresh.status) return { ...eventSub, ...fresh, metadata: { ...(eventSub.metadata || {}), ...(fresh.metadata || {}) } };
-  return eventSub;
+  // The fresh read must be the SAME subscription and customer as the event. A mismatched or empty
+  // read never falls back to the event snapshot (that would mask the disagreement).
+  if (!fresh || fresh.id !== eventSub.id || !fresh.status) bindingHold(alert, 'fresh_read_mismatch', eventSub);
+  const evCust = asId(eventSub.customer), frCust = asId(fresh.customer);
+  if (!frCust || (evCust && evCust !== frCust)) bindingHold(alert, 'customer_mismatch', eventSub);
+  // Identity comes from the FRESH read only. It must be present and, when the event also names an
+  // owner, identical. No metadata merge: a merge lets one side silently mask the other.
+  const freshUser = fresh.metadata?.clerk_user_id, eventUser = eventSub.metadata?.clerk_user_id;
+  if (eventUser && freshUser && eventUser !== freshUser) bindingHold(alert, 'metadata_identity_conflict', eventSub);
+  if (!freshUser && eventUser) bindingHold(alert, 'fresh_identity_absent', eventSub);
+  return { ...eventSub, ...fresh, metadata: { ...(fresh.metadata || {}) } };
+}
+
+// Authoritative binding proof for events that did NOT come from a verified checkout. The owner is
+// the Clerk user named by subscription metadata ONLY IF that user's existing Clerk record is already
+// bound to this Stripe customer (written by a verified checkout). Missing/unreadable/unbound/other-
+// customer => HOLD. Never falls back to email lookup or creation.
+async function verifiedBinding(clerk: ClerkLike, alert: Alert, sub: any): Promise<{ userId: string; pm: Record<string, any> }> {
+  const userId = sub?.metadata?.clerk_user_id;
+  if (typeof userId !== 'string' || !CLERK_ID.test(userId)) bindingHold(alert, 'identity_missing_or_malformed', sub);
+  if (!clerk.users.getUser) bindingHold(alert, 'clerk_read_unavailable', sub);
+  let pm: Record<string, any> | null = null;
+  try { const u = await clerk.users.getUser!(userId); pm = (u?.publicMetadata as Record<string, any>) || null; }
+  catch { bindingHold(alert, 'clerk_read_failed', sub); }
+  const cust = asId(sub.customer);
+  if (!pm || !cust || pm.stripe_customer_id !== cust) {
+    bindingHold(alert, 'unproven_binding', sub);
+  }
+  return { userId, pm: pm! };
 }
 
 const SAFE_ID = /^[A-Za-z0-9_]+$/;
+
+// Invoice boundary: the invoice's own subscription reference(s) and customer must agree with the retrieved
+// subscription BEFORE any reconcile/conversion. Conflicting legacy/new parent refs, a missing/malformed id or
+// customer, or a retrieved object with another id/customer => HOLD. The returned id is never used as the
+// event identity (that would let a mismatched read re-bind the event to another subscription).
+function invoiceSubscriptionId(alert: Alert, inv: any): string | null {
+  const a = inv?.subscription, b = inv?.parent?.subscription_details?.subscription;
+  const ia = asId(a), ib = asId(b);
+  if ((a && !ia) || (b && !ib) || (ia && ib && ia !== ib)) bindingHold(alert, 'invoice_subscription_ref_conflict', { id: ia || ib });
+  const id = ia || ib;
+  if (id && !SAFE_ID.test(id)) bindingHold(alert, 'invoice_subscription_ref_malformed', { id: undefined });
+  return id;
+}
+function requireInvoiceAgreement(alert: Alert, inv: any, subId: string, retrieved: any): void {
+  if (!retrieved || retrieved.id !== subId) bindingHold(alert, 'invoice_retrieved_subscription_mismatch', { id: subId });
+  const invCust = asId(inv?.customer), subCust = asId(retrieved.customer);
+  if (!invCust || !subCust || invCust !== subCust) bindingHold(alert, 'invoice_customer_mismatch', { id: subId, customer: subCust });
+}
 
 // READ-ONLY: other subscriptions that still grant entitlement to this user (never mutates Stripe).
 async function otherEntitledSubscriptions(stripe: StripeLike, userId: string, customerId: string, excludeSubId: string): Promise<any[]> {
   const seen = new Map<string, any>();
   const add = (rows: any[] | undefined) => { for (const r of rows || []) if (r?.id && r.id !== excludeSubId) seen.set(r.id, r); };
-  try { if (stripe.subscriptions.search && SAFE_ID.test(userId)) add((await stripe.subscriptions.search({ query: `metadata['clerk_user_id']:'${userId}'`, limit: 100 })).data); } catch { /* best-effort */ }
-  try { if (stripe.subscriptions.list && customerId) add((await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 })).data); } catch { /* best-effort */ }
-  return [...seen.values()].filter(r => entitlementForStatus(r.status, !!r.pause_collection).action === 'grant' && tierForSubscription(r));
-}
-
-async function resolveRevocationTarget(stripe: StripeLike, clerk: ClerkLike, sub: any): Promise<string | null> {
-  const direct = resolveClerkUserId(sub.metadata, null);
-  if (direct) return direct;
-  const email = await emailFromCustomer(stripe, sub.customer as string);
-  if (!email) return null;
-  const ex = await clerk.users.getUserList({ emailAddress: [email] });
-  return ex.totalCount > 0 ? ex.data[0].id : null;
+  // A failed alternate lookup must NOT fall through to revocation of a possibly still-paying customer:
+  // let it throw (500 => Stripe retry) instead of treating "could not read" as "no alternate".
+  if (stripe.subscriptions.search && SAFE_ID.test(userId)) add((await stripe.subscriptions.search({ query: `metadata['clerk_user_id']:'${userId}'`, limit: 100 })).data);
+  if (stripe.subscriptions.list && customerId) add((await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 })).data);
+  // Neither a metadata search hit nor a customer list row proves the alternate belongs to this user:
+  // promote only a subscription of the SAME verified customer whose owner metadata (if any) agrees.
+  return [...seen.values()].filter(r => asId(r.customer) === customerId
+    && (!r.metadata?.clerk_user_id || r.metadata.clerk_user_id === userId)
+    && entitlementForStatus(r.status, !!r.pause_collection).action === 'grant' && tierForSubscription(r));
 }
 
 async function revokeEntitlement(
-  stripe: StripeLike, clerk: ClerkLike, alert: Alert, sub: any, billingStatus: string, ctx: EventCtx,
+  stripe: StripeLike, clerk: ClerkLike, alert: Alert, sub: any, billingStatus: string, ctx: EventCtx, userId: string,
 ): Promise<Outcome> {
-  const userId = await resolveRevocationTarget(stripe, clerk, sub);
-  if (!userId) return 'skipped';
   const pm = await readPublicMetadata(clerk, userId);
   const replay = replayGuard(pm, sub.id, ctx);
   if (replay) return replay;
@@ -328,19 +379,25 @@ async function revokeEntitlement(
 
 export async function reconcileSubscription(
   stripe: StripeLike, clerk: ClerkLike, alert: Alert, eventSub: any,
-  extra: { email?: string | null; clerkUserId?: string | null; county?: string | null; useEventSnapshot?: boolean } & EventCtx = {},
+  extra: { email?: string | null; clerkUserId?: string | null; county?: string | null; useEventSnapshot?: boolean; bindingVerified?: boolean } & EventCtx = {},
 ): Promise<{ outcome: Outcome; decision: EntitlementDecision; sub: any; tier: string | null }> {
-  const sub = extra.useEventSnapshot ? eventSub : await currentSubscription(stripe, eventSub);
+  const sub = extra.useEventSnapshot ? eventSub : await currentSubscription(stripe, eventSub, alert);
   const paused = !!sub.pause_collection;
   const decision = entitlementForStatus(sub.status, paused);
   const ctx: EventCtx = { eventId: extra.eventId, eventCreated: extra.eventCreated };
   const tier = tierForSubscription(sub);
-  if (decision.action === 'revoke') {
-    return { outcome: await revokeEntitlement(stripe, clerk, alert, sub, decision.billingStatus, ctx), decision, sub, tier };
-  }
   if (decision.action === 'noop') {
     if (decision.reason.startsWith('unknown_status')) alert('unknown_subscription_status', { subscription_id: sub.id, status: sub.status });
     return { outcome: 'skipped', decision, sub, tier };
+  }
+  // Shared binding hold: BEFORE any grant, revoke, promotion, Stripe/Clerk write or emit. A verified
+  // checkout supplies its own triple-matched identity (extra.bindingVerified); every other path must
+  // prove the owner from Clerk's existing customer binding.
+  let userId: string;
+  if (extra.bindingVerified && extra.clerkUserId && CLERK_ID.test(extra.clerkUserId)) userId = extra.clerkUserId;
+  else userId = (await verifiedBinding(clerk, alert, sub)).userId;
+  if (decision.action === 'revoke') {
+    return { outcome: await revokeEntitlement(stripe, clerk, alert, sub, decision.billingStatus, ctx, userId), decision, sub, tier };
   }
   if (!tier) {
     // FAIL CLOSED: an unrecognised price never grants anything (and never defaults to Starter).
@@ -348,7 +405,7 @@ export async function reconcileSubscription(
     return { outcome: 'skipped', decision, sub, tier };
   }
   const custId = sub.customer as string;
-  const clerkUserId = extra.clerkUserId ?? resolveClerkUserId(sub.metadata, null);
+  const clerkUserId = userId;
   const email = extra.email !== undefined ? extra.email : await emailFromCustomer(stripe, custId);
   const county = extra.county !== undefined ? extra.county : resolveSelectedCounty(sub.metadata);
   const outcome = await provision(stripe, clerk, alert, {
@@ -408,7 +465,7 @@ export async function handleStripeEvent(
       const clerkUserId = sessionUser;
       const county = resolveSelectedCounty(s.metadata) || resolveSelectedCounty(sub.metadata);
       const r = await reconcileSubscription(stripe, clerk, alert, { ...sub, id: sub.id || subId, customer: sub.customer || custId },
-        { email, clerkUserId, county, useEventSnapshot: true, ...ctx });
+        { email, clerkUserId, county, useEventSnapshot: true, bindingVerified: true, ...ctx });
       if (r.decision.action === 'grant' && !NO_EMIT.has(r.outcome)) {
         await emit('trial_started', { client_reference_id: s.client_reference_id || undefined, stripe_session_id: s.id, stripe_subscription_id: subId, email: email || undefined, plan: r.tier!, properties: { customer_id: custId, subscription_status: sub.status, clerk_user_id: clerkUserId || undefined } });
       }
@@ -416,14 +473,15 @@ export async function handleStripeEvent(
   } else if (event.type === 'invoice.payment_succeeded' || event.type === 'invoice.paid') {
     const inv = event.data.object;
     // The subscription reference moved under `parent.subscription_details` on newer Stripe API versions.
-    const subId = (inv.subscription || inv.parent?.subscription_details?.subscription) as string;
+    const subId = invoiceSubscriptionId(alert, inv) as string;
     if ((inv.amount_paid || 0) > 0 && subId) {
       // Classified BEFORE any state change (read-only), so a transient failure cannot lose the conversion via the replay guard.
       const acquisition = await isAcquisitionInvoice(stripe, subId, inv);
       if (acquisition === null) alert('conversion_classification_unavailable', { subscription_id: subId, invoice_id: inv.id });
       const sub = await stripe.subscriptions.retrieve(subId);
+      requireInvoiceAgreement(alert, inv, subId, sub);
       const email = inv.customer_email || (await emailFromCustomer(stripe, sub.customer as string));
-      const r = await reconcileSubscription(stripe, clerk, alert, { ...sub, id: sub.id || subId }, { email, useEventSnapshot: true, ...ctx });
+      const r = await reconcileSubscription(stripe, clerk, alert, { ...sub, id: subId }, { email, useEventSnapshot: true, ...ctx });
       if (r.decision.action === 'grant' && !NO_EMIT.has(r.outcome) && acquisition === true) {
         await emit('paid_subscription_started', { stripe_subscription_id: subId, email: email || undefined, plan: r.tier!, properties: { conversion_basis: 'first_paid_invoice', invoice_id: inv.id, amount_paid: inv.amount_paid, clerk_user_id: resolveClerkUserId(sub.metadata, null) || undefined } });
       }
@@ -432,15 +490,18 @@ export async function handleStripeEvent(
     // Failed payment: never leave stale 'active'. Reconcile from Stripe's CURRENT subscription state
     // (past_due → billing_status past_due; unpaid/canceled → revoked). Alerts the owner either way.
     const inv = event.data.object;
-    const subId = (inv.subscription || inv.parent?.subscription_details?.subscription) as string;
+    const subId = invoiceSubscriptionId(alert, inv) as string;
     alert('payment_failed', { invoice_id: inv.id, subscription_id: subId, customer_id: inv.customer, attempt_count: inv.attempt_count });
     if (subId) {
       const sub = await stripe.subscriptions.retrieve(subId);
-      await reconcileSubscription(stripe, clerk, alert, { ...sub, id: sub.id || subId }, { ...ctx });
+      requireInvoiceAgreement(alert, inv, subId, sub);
+      await reconcileSubscription(stripe, clerk, alert, { ...sub, id: subId }, { ...ctx });
     }
   } else if (event.type === 'customer.subscription.created' || event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
     const sub = event.data.object;
-    // `deleted` is terminal by definition; trust it even if Stripe's retrieve is momentarily stale.
+    // `deleted` is terminal by definition; trust its STATUS even if Stripe's retrieve is momentarily stale.
+    // It bypasses the fresh read only for status: reconcileSubscription still requires verifiedBinding (owner proven
+    // from Clerk's customer binding) before any revoke/promotion.
     const snapshot = event.type === 'customer.subscription.deleted' ? { ...sub, status: 'canceled' } : sub;
     await reconcileSubscription(stripe, clerk, alert, snapshot, { ...ctx, useEventSnapshot: event.type === 'customer.subscription.deleted' });
   } else if (event.type === 'customer.subscription.trial_will_end') {
@@ -449,7 +510,15 @@ export async function handleStripeEvent(
     // collection (reversible), preserving the subscription + data. Prevents the Freitas failure
     // (a customer charged for a product that was never deliverable). Does NOT enable delivery
     // enforcement and never cancels/refunds.
-    const sub = event.data.object;
+    const evSub = event.data.object;
+    // Same shared hold as every other path, BEFORE any pause/emit: fresh read agrees with the event and
+    // the owner is proven from Clerk's customer binding.
+    const sub = await currentSubscription(stripe, evSub, alert);
+    await verifiedBinding(clerk, alert, sub);
+    // The interlock only applies to a subscription that is STILL trialing per the fresh read. A stale event for a
+    // subscription that already converted/ended (active, past_due, canceled, unknown...) must never pause billing or
+    // emit trial_* lifecycle events: no write, no emit.
+    if (sub.status !== 'trialing') return;
     const tier = tierForSubscription(sub);
     if (!tier) { alert('unknown_price', { subscription_id: sub.id, customer_id: sub.customer, price_ids: (sub.items?.data || []).map((i: any) => i?.price?.id) }); return; }
     const custId = sub.customer as string;
