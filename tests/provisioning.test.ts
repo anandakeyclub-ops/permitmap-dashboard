@@ -10,12 +10,18 @@ function fakeStripeCheckout() {
   return { create, stripe: { checkout: { sessions: { create } } } };
 }
 
-function fakeClerk() {
+// `bound` = the Clerk record already holds the verified Stripe customer (written by a verified checkout).
+// Non-checkout events require that proof (shared binding hold), so those tests pass it; without it
+// there is no getUser and any non-checkout event is HELD.
+function fakeClerk(bound?: Record<string, any>) {
   const updateUserMetadata = vi.fn(async () => ({}));
   const createUser = vi.fn(async () => ({ id: 'user_created' }));
   const getUserList = vi.fn(async () => ({ totalCount: 0, data: [] as any[] }));
-  return { updateUserMetadata, createUser, getUserList, users: { updateUserMetadata, createUser, getUserList } };
+  const users: any = { updateUserMetadata, createUser, getUserList };
+  if (bound) users.getUser = vi.fn(async () => ({ publicMetadata: { ...bound } }));
+  return { updateUserMetadata, createUser, getUserList, users };
 }
+const BOUND = { stripe_customer_id: 'cus_1' };
 
 function fakeStripe(subMeta: any = {}, price = PRICE_TEAM) {
   const customersUpdate = vi.fn(async () => ({}));
@@ -217,11 +223,11 @@ describe('trial & pricing invariants', () => {
   });
 
   it('(5) trial→active conversion preserves the SAME Clerk tier/access', async () => {
-    const clerk = fakeClerk(); const alert = vi.fn();
+    const clerk = fakeClerk(BOUND); const alert = vi.fn();
     const sTrial = fakeStripe({ clerk_user_id: 'user_t' });   // team price
     const sPaid = fakeStripe({ clerk_user_id: 'user_t' });    // same team price on conversion
     const trialBody = evt('checkout.session.completed', { subscription: 'sub_1', customer: 'cus_1', customer_email: 'a@x.com', metadata: { clerk_user_id: 'user_t' }, client_reference_id: 'user_t', id: 'cs_1' });
-    const paidBody = evt('invoice.payment_succeeded', { subscription: 'sub_1', amount_paid: 29900, customer_email: 'a@x.com', id: 'in_1' });
+    const paidBody = evt('invoice.payment_succeeded', { customer: 'cus_1', subscription: 'sub_1', amount_paid: 29900, customer_email: 'a@x.com', id: 'in_1' });
     await handleWebhook({ stripe: sTrial as any, clerk: clerk as any, body: trialBody, sig: 'x', secret: 'sec', emit, alert });
     await handleWebhook({ stripe: sPaid as any, clerk: clerk as any, body: paidBody, sig: 'x', secret: 'sec', emit, alert });
     const tiersWritten = clerk.updateUserMetadata.mock.calls.map((c: any) => c[1].publicMetadata.tier);
@@ -259,7 +265,7 @@ describe('county entitlement provisioning', () => {
 
   it('Pro trialing customer.subscription.created with a selected county → selected_counties=[county]', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_p', county: 'Marion' }, PRICE_PRO); // current Stripe snapshot matches intended tier
-    const clerk = fakeClerk(); const alert = vi.fn();
+    const clerk = fakeClerk(BOUND); const alert = vi.fn();
     const body = evt('customer.subscription.created', { id: 'sub_9', customer: 'cus_1', status: 'trialing', items: { data: [{ price: { id: PRICE_PRO } }] }, metadata: { clerk_user_id: 'user_p', county: 'Marion' } });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     expect(r.status).toBe(200);
@@ -267,8 +273,8 @@ describe('county entitlement provisioning', () => {
   });
 
   it('Team (all-county tier) never gets selected_counties even if a county is present', async () => {
-    const s = fakeStripe({});
-    const clerk = fakeClerk(); const alert = vi.fn();
+    const s = fakeStripe({ clerk_user_id: 'user_tm' });
+    const clerk = fakeClerk(BOUND); const alert = vi.fn();
     const body = evt('customer.subscription.created', { id: 'sub_t', customer: 'cus_1', status: 'trialing', items: { data: [{ price: { id: 'price_1TMtThIgaDPbFgUVoxIWlvf3' } }] }, metadata: { clerk_user_id: 'user_tm', county: 'Marion' } });
     await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     const written = (clerk.updateUserMetadata.mock.calls[0] as any)[1].publicMetadata;
@@ -278,7 +284,7 @@ describe('county entitlement provisioning', () => {
 
   it('Pro without a selected county → does NOT clobber (no selected_counties written)', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_p' }, PRICE_PRO);
-    const clerk = fakeClerk(); const alert = vi.fn();
+    const clerk = fakeClerk(BOUND); const alert = vi.fn();
     const body = evt('customer.subscription.created', { id: 'sub_9', customer: 'cus_1', status: 'trialing', items: { data: [{ price: { id: PRICE_PRO } }] }, metadata: { clerk_user_id: 'user_p' } });
     await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
     const written = (clerk.updateUserMetadata.mock.calls[0] as any)[1].publicMetadata;
@@ -290,7 +296,7 @@ describe('county entitlement provisioning', () => {
 describe('seam 3 — trial→first-charge interlock (customer.subscription.trial_will_end)', () => {
   it('incomplete Pro onboarding → pauses collection (withholds the first charge)', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_x' }, PRICE_PRO);   // Pro needs county + trade
-    const clerk = fakeClerk();                                       // no getUser → pm null → incomplete
+    const clerk = fakeClerk(BOUND);                                       // no getUser → pm null → incomplete
     const alert = vi.fn(); const emitSpy = vi.fn(async () => {});
     const body = evt('customer.subscription.trial_will_end', {
       id: 'sub_i', customer: 'cus_1', items: { data: [{ price: { id: PRICE_PRO } }] }, metadata: { clerk_user_id: 'user_x' } });
@@ -305,7 +311,7 @@ describe('seam 3 — trial→first-charge interlock (customer.subscription.trial
     const s = fakeStripe({ clerk_user_id: 'user_x' }, PRICE_PRO);
     const clerk = fakeClerk();
     (clerk.users as any).getUser = vi.fn(async () => ({
-      publicMetadata: { selected_counties: ['marion'], selected_trades: ['roofing'], delivery_email: 'x@co.com' } }));
+      publicMetadata: { ...BOUND, selected_counties: ['marion'], selected_trades: ['roofing'], delivery_email: 'x@co.com' } }));
     const alert = vi.fn(); const emitSpy = vi.fn(async () => {});
     const body = evt('customer.subscription.trial_will_end', {
       id: 'sub_ok', customer: 'cus_1', items: { data: [{ price: { id: PRICE_PRO } }] }, metadata: { clerk_user_id: 'user_x' } });
@@ -316,7 +322,7 @@ describe('seam 3 — trial→first-charge interlock (customer.subscription.trial
 
   it('idempotent: an already-paused trial_will_end re-delivery is a strict no-op', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_x' }, PRICE_PRO);
-    const clerk = fakeClerk();
+    const clerk = fakeClerk(BOUND);
     const alert = vi.fn(); const emitSpy = vi.fn(async () => {});
     const body = evt('customer.subscription.trial_will_end', {
       id: 'sub_i', customer: 'cus_1', items: { data: [{ price: { id: PRICE_PRO } }] },
@@ -329,7 +335,7 @@ describe('seam 3 — trial→first-charge interlock (customer.subscription.trial
 
   it('FIX 1: a paused subscription is provisioned billing_status=paused (excluded from MRR)', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_x' }, PRICE_PRO);
-    const clerk = fakeClerk(); const alert = vi.fn(); const emitSpy = vi.fn(async () => {});
+    const clerk = fakeClerk(BOUND); const alert = vi.fn(); const emitSpy = vi.fn(async () => {});
     const body = evt('customer.subscription.updated', {
       id: 'sub_p', customer: 'cus_1', status: 'active', items: { data: [{ price: { id: PRICE_PRO } }] },
       metadata: { clerk_user_id: 'user_x' }, pause_collection: { behavior: 'void' } });
@@ -340,7 +346,7 @@ describe('seam 3 — trial→first-charge interlock (customer.subscription.trial
 
   it('non-paused subscription.updated stays billing_status=active (no regression)', async () => {
     const s = fakeStripe({ clerk_user_id: 'user_x' }, PRICE_PRO);
-    const clerk = fakeClerk(); const alert = vi.fn(); const emitSpy = vi.fn(async () => {});
+    const clerk = fakeClerk(BOUND); const alert = vi.fn(); const emitSpy = vi.fn(async () => {});
     const body = evt('customer.subscription.updated', {
       id: 'sub_a', customer: 'cus_1', status: 'active', items: { data: [{ price: { id: PRICE_PRO } }] },
       metadata: { clerk_user_id: 'user_x' } });

@@ -31,11 +31,15 @@ export async function checkEventContract(ev: any, deps: { stripeRead: any; clerk
   // SYNTHETIC Clerk: this checker certifies PAYLOAD SHAPE, not user existence. Any user id the handler resolves is auto-created in a
   // throw-away overlay (and recorded), so "target user not found in our fake" can never masquerade as a contract failure.
   const overlay = new Map([...deps.clerkUsers].map(([k, v]) => [k, JSON.parse(JSON.stringify(v))]));
-  const resolved = new Set<string>(); const ensure = (id: string) => { resolved.add(id); if (!overlay.has(id)) overlay.set(id, {}); };
+  // Shape-only checker: a synthetic user is auto-created ALREADY bound to the customer the handler is reading, so the shared
+  // binding hold (which needs a Clerk record bound to the subscription's customer) does not mask payload-shape verdicts.
+  // Binding behavior itself is certified by tests/subscription-binding-hold.test.ts, not here.
+  let seedCustomer: string | undefined = typeof ev.data?.object?.customer === 'string' ? ev.data.object.customer : undefined;
+  const resolved = new Set<string>(); const ensure = (id: string) => { resolved.add(id); if (!overlay.has(id)) overlay.set(id, seedCustomer ? { stripe_customer_id: seedCustomer } : {}); };
   const stripe = {
     webhooks: { constructEvent: () => { throw new Error('unused'); } },
     subscriptions: {
-      retrieve: async (id: string) => { retrieved.push(id); return deps.stripeRead.subscriptions.retrieve(id); },
+      retrieve: async (id: string) => { retrieved.push(id); const r = await deps.stripeRead.subscriptions.retrieve(id); if (typeof r?.customer === 'string') seedCustomer = r.customer; return r; },
       list: (p: any) => deps.stripeRead.subscriptions.list(p), search: (p: any) => deps.stripeRead.subscriptions.search(p),
       update: async (id: string) => { stripeWrites.push(`subscriptions.update(${id})`); return {}; },
     },
@@ -52,6 +56,7 @@ export async function checkEventContract(ev: any, deps: { stripeRead: any; clerk
   catch (e: any) {
     const m = String(e?.message || e).slice(0, 160);
     // The referenced subscription no longer exists in Stripe: we cannot replay it, which says nothing about payload shape.
+    if (/binding requires reconciliation/i.test(m)) return row('INCONCLUSIVE', `shared binding hold (identity/customer data issue, not payload shape): ${m}`);
     return /No such subscription|resource_missing/i.test(m) ? row('INCONCLUSIVE', `subscription not retrievable: ${m}`) : row('FAIL_ERROR', m);
   }
   const wrong = retrieved.filter((id: any) => id !== expected);

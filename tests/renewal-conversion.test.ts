@@ -5,7 +5,7 @@ import { makeWorld, ev, PRICE } from './_entitlement-harness';
 
 const deliver = (w: any, e: any) => handleStripeEvent(w.stripe, w.clerk, e, { emit: w.emit, alert: w.alert });
 const conv = (w: any) => w.emits.filter((x: any) => x.name === 'paid_subscription_started');
-const inv = (id: string, created: number, amount = 14900, extra: any = {}) => ({ id, created, subscription: 'sub_A', amount_paid: amount, status: 'paid', customer_email: 'a@x.com', ...extra });
+const inv = (id: string, created: number, amount = 14900, extra: any = {}) => ({ id, created, subscription: 'sub_A', amount_paid: amount, status: 'paid', customer: 'cus_1', customer_email: 'a@x.com', ...extra });
 const setup = () => { const w = makeWorld(); w.setSub('sub_A', { status: 'active', price: PRICE.pro }); return w; };
 
 describe('paid_subscription_started = acquisition only (first successful paid invoice per subscription)', () => {
@@ -54,7 +54,7 @@ describe('paid_subscription_started = acquisition only (first successful paid in
     expect(conv(w)).toHaveLength(0); expect(w.alerts.map((a: any) => a.kind)).toContain('conversion_classification_unavailable'); expect(w.users.get('user_1')!.publicMetadata.tier).toBe('pro');
   });
   it('Dahlia-shaped first invoice (parent.subscription_details) is classified correctly', async () => {
-    const w = setup(); const d = { id: 'in_1', created: 100, amount_paid: 14900, customer_email: 'a@x.com', parent: { subscription_details: { subscription: 'sub_A' } } };
+    const w = setup(); const d = { id: 'in_1', created: 100, amount_paid: 14900, customer: 'cus_1', customer_email: 'a@x.com', parent: { subscription_details: { subscription: 'sub_A' } } };
     w.paidInvoices = [{ ...d, subscription: 'sub_A' }]; await deliver(w, ev('invoice.paid', d, 10)); expect(conv(w)).toHaveLength(1);
   });
   it('invoice.payment_failed and zero-amount invoices never emit conversions', async () => {

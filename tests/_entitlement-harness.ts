@@ -28,12 +28,14 @@ export function ev(type: string, object: any, created: number) {
   return { id: `evt_${++evCounter}`, type, created, data: { object: JSON.parse(JSON.stringify(object)) } };
 }
 
-export function makeWorld() {
+export function makeWorld(opts: { bound?: boolean } = {}) {
   const subs = new Map<string, any>();
   const createdAt = new Map<string, number>();
   const lagged = new Map<string, any>();
   const users = new Map<string, { id: string; email: string; publicMetadata: Record<string, any> }>();
-  users.set(USER, { id: USER, email: EMAIL, publicMetadata: {} });
+  // USER is an already-checkout-bound customer (Clerk record holds the verified Stripe customer id): the
+  // shared binding hold requires that proof before ANY non-checkout event may grant/revoke/pause.
+  users.set(USER, { id: USER, email: EMAIL, publicMetadata: opts.bound === false ? {} : { stripe_customer_id: 'cus_1' } });
   const emits: { name: string; props: any }[] = [];
   const alerts: { kind: string; detail: any }[] = [];
   const stripeUpdates: { id: string; params: any }[] = [];
