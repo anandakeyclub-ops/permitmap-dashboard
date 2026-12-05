@@ -81,6 +81,28 @@ describe('binding-hold quarantine receipt', () => {
     expect(res.status).toBe(500); expect(w.alerts.map(a => a.kind)).toContain('quarantine_unidentified_event');
     expect(w.clerkWrites()).toBe(0); expect((await store.list())[0]).toMatchObject({ identified: false });
   });
+  it('residual aliasing: distinct malformed event ids on the SAME object stay separate; missing event id + same object never merges', async () => {
+    const store = memoryQuarantineStore(); const q = makeQuarantineSink(store);
+    const base = { eventType: 'invoice.paid', reason: 'customer_mismatch', subscriptionId: 'sub_A', customerId: 'cus_1' };
+    await q.record({ ...base, eventId: 'bad1' }); await q.record({ ...base, eventId: 'bad2' }); await q.record({ ...base, eventId: 'bad1' });
+    expect(await store.list()).toHaveLength(2);
+    const s2 = memoryQuarantineStore(); const q2 = makeQuarantineSink(s2);
+    await q2.record({ ...base, eventId: null }); await q2.record({ ...base, eventId: null });
+    const rows = await s2.list(); expect(rows).toHaveLength(2); expect(rows.every(r => r.subscription_id === 'sub_A' && r.event_id === null)).toBe(true);
+  });
+  it('delimiter-ambiguous malformed tuples do not collide', async () => {
+    const store = memoryQuarantineStore(); const q = makeQuarantineSink(store);
+    await q.record({ eventId: 'bad|a', subscriptionId: 'b', eventType: 'invoice.paid', reason: 'unproven_binding' });
+    await q.record({ eventId: 'bad', subscriptionId: 'a|b', eventType: 'invoice.paid', reason: 'unproven_binding' });
+    expect(await store.list()).toHaveLength(2);
+  });
+  it('valid event dedup preserved alongside the above; no raw malformed text is persisted', async () => {
+    const store = memoryQuarantineStore(); const q = makeQuarantineSink(store);
+    for (const id of ['evt_1', 'evt_1']) await q.record({ eventId: id, eventType: 'invoice.paid', reason: 'unproven_binding', subscriptionId: 'sub_A' });
+    await q.record({ eventId: 'bad|a', subscriptionId: 'b|secret', eventType: 'invoice.paid', reason: 'unproven_binding' });
+    const rows = await store.list(); expect(rows).toHaveLength(2); expect(rows.find(r => r.event_id === 'evt_1')!.retry_count).toBe(2);
+    expect(JSON.stringify(rows)).not.toMatch(/bad\|a|secret/);
+  });
   it('reads are owner-only: other roles, wrong org, no actor and unset owner org are denied', async () => {
     const store = memoryQuarantineStore(); await makeQuarantineSink(store).record({ eventId: 'evt_1', eventType: 'invoice.paid', reason: 'unproven_binding' });
     expect(await listQuarantine(store, { role: 'owner', org: 'org_me' }, 'org_me')).toHaveLength(1);

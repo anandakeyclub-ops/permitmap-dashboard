@@ -21,7 +21,7 @@ export interface QuarantineInput { eventId: string | null; eventType: string | n
 export interface QuarantineRecord {
   key: string; event_id: string | null; event_type: string | null; reason: string;
   subscription_id: string | null; customer_id: string | null;
-  identified: boolean; // false => no valid event/subscription/customer id: kept as its own row, never merged with another event
+  identified: boolean; // (a valid event, subscription or customer id was present) false => no valid event/subscription/customer id: kept as its own row, never merged with another event
   first_seen: string; last_seen: string; retry_count: number; status: 'open';
 }
 export interface QuarantineStore {
@@ -37,12 +37,13 @@ export function sanitize(i: QuarantineInput): Omit<QuarantineRecord, 'first_seen
   const event_id = clean(i.eventId, EVENT_ID), event_type = clean(i.eventType, EVENT_TYPE);
   const subscription_id = clean(i.subscriptionId, SUB_ID), customer_id = clean(i.customerId, CUS_ID);
   const identified = !!(event_id || subscription_id || customer_id);
-  const h = (...p: unknown[]) => createHash('sha256').update(p.map(x => (typeof x === 'string' ? x : '')).join('|')).digest('hex').slice(0, 32);
+  // Typed tuple serialized with JSON (no delimiter ambiguity), then one-way hashed: raw text is never stored.
+  const h = (...p: unknown[]) => createHash('sha256').update(JSON.stringify(p.map(x => (typeof x === 'string' ? x : null)))).digest('hex').slice(0, 32);
+  const rawEvent = typeof i.eventId === 'string' && i.eventId ? i.eventId : null;
   let key: string;
-  if (event_id) key = h('e', event_id, reason);                                   // Stripe retries of one event collapse
-  else if (subscription_id || customer_id) key = h('o', subscription_id, customer_id, event_type, reason);
-  else if ([i.eventId, i.subscriptionId, i.customerId].some(x => typeof x === 'string' && x)) key = h('m', i.eventId, i.subscriptionId, i.customerId, i.eventType, reason); // one-way hash of the malformed raw ids: identical retries collapse, distinct ones stay apart, raw text is never stored
-  else key = randomUUID().replace(/-/g, '');                                     // nothing to identify it by: never merged with another event
+  if (event_id) key = h('e', event_id, reason);                                  // known event: Stripe retries collapse
+  else if (rawEvent) key = h('m', rawEvent, i.subscriptionId, i.customerId, i.eventType, reason); // malformed event id: identical retries collapse, distinct ones never merge, even for the same object
+  else key = randomUUID().replace(/-/g, '');                                     // no event id at all: a known object does not prove it is the same event, so never merge
   return { key, event_id, event_type, reason, subscription_id, customer_id, identified, status: 'open' };
 }
 
