@@ -258,7 +258,7 @@ describe('county entitlement provisioning', () => {
   });
 
   it('Pro trialing customer.subscription.created with a selected county → selected_counties=[county]', async () => {
-    const s = fakeStripe({});   // customers.retrieve provides fallback email
+    const s = fakeStripe({ clerk_user_id: 'user_p', county: 'Marion' }, PRICE_PRO); // current Stripe snapshot matches intended tier
     const clerk = fakeClerk(); const alert = vi.fn();
     const body = evt('customer.subscription.created', { id: 'sub_9', customer: 'cus_1', status: 'trialing', items: { data: [{ price: { id: PRICE_PRO } }] }, metadata: { clerk_user_id: 'user_p', county: 'Marion' } });
     const r = await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });
@@ -277,7 +277,7 @@ describe('county entitlement provisioning', () => {
   });
 
   it('Pro without a selected county → does NOT clobber (no selected_counties written)', async () => {
-    const s = fakeStripe({});
+    const s = fakeStripe({ clerk_user_id: 'user_p' }, PRICE_PRO);
     const clerk = fakeClerk(); const alert = vi.fn();
     const body = evt('customer.subscription.created', { id: 'sub_9', customer: 'cus_1', status: 'trialing', items: { data: [{ price: { id: PRICE_PRO } }] }, metadata: { clerk_user_id: 'user_p' } });
     await handleWebhook({ stripe: s as any, clerk: clerk as any, body, sig: 'x', secret: 'sec', emit, alert });

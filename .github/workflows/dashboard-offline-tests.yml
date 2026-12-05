@@ -1,9 +1,6 @@
 name: Dashboard offline tests
 on:
   pull_request:
-  push:
-    branches:
-      - 'fix/checkout-identity-conflict-hold-20261205'
 permissions:
   contents: read
 jobs:
