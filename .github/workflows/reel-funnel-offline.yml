@@ -1,0 +1,26 @@
+name: Record reel funnel offline
+on:
+  pull_request:
+    paths:
+      - 'lib/funnel-events.ts'
+      - 'lib/analytics.ts'
+      - 'components/analytics/SignupFunnelTracker.tsx'
+      - 'app/sign-up/**'
+      - 'app/checkout/resume/**'
+      - 'tests/reel-funnel-offline.mjs'
+      - '.github/workflows/reel-funnel-offline.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: node tests/reel-funnel-offline.mjs
