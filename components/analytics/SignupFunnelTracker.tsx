@@ -13,9 +13,9 @@
 import { useEffect, useRef } from 'react';
 import { useAuth, useUser } from '@clerk/nextjs';
 import { track } from '../../lib/analytics';
-import { shouldFireSignupCompleted } from '../../lib/funnel-events';
+import { shouldFireSignupCompleted, type ReelFunnelProperties } from '../../lib/funnel-events';
 
-export default function SignupFunnelTracker({ plan, source }: { plan?: string; source?: string }) {
+export default function SignupFunnelTracker({ plan, source, reelContext }: { plan?: string; source?: string; reelContext?: ReelFunnelProperties }) {
   const { isLoaded, isSignedIn } = useUser();
   const { getToken } = useAuth();
   const viewFired = useRef(false);
@@ -27,7 +27,7 @@ export default function SignupFunnelTracker({ plan, source }: { plan?: string; s
     if (viewFired.current) return;
     viewFired.current = true;
     // Pre-auth: getToken returns null; the API accepts signup_page_view anonymously.
-    track(getToken, 'signup_page_view', { plan, source });
+    track(getToken, 'signup_page_view', { plan, source, properties: reelContext });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -37,10 +37,10 @@ export default function SignupFunnelTracker({ plan, source }: { plan?: string; s
     const prev = prevSignedIn.current;
     if (prev !== null && !completedFired.current && shouldFireSignupCompleted(prev, !!isSignedIn)) {
       completedFired.current = true;
-      track(getToken, 'signup_completed', { plan, source });
+      track(getToken, 'signup_completed', { plan, source, properties: reelContext });
     }
     prevSignedIn.current = !!isSignedIn;
-  }, [isLoaded, isSignedIn, getToken, plan, source]);
+  }, [isLoaded, isSignedIn, getToken, plan, source, reelContext]);
 
   return null;
 }
