@@ -5,7 +5,7 @@ import { useAuth, useUser } from '@clerk/nextjs';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { startCheckout } from '../../../lib/start-checkout';
 import { track } from '../../../lib/analytics';
-import { checkoutOutcomeEvent } from '../../../lib/funnel-events';
+import { checkoutOutcomeEvent, reelFunnelProperties, type ReelFunnelProperties } from '../../../lib/funnel-events';
 import {
   readIntent, buildAuthUrl, DASHBOARD_PATH,
 } from '../../../lib/checkout-intent';
@@ -18,9 +18,11 @@ function emitOutcome(
   action: 'checkout' | 'signin' | 'active_subscription' | 'error',
   plan: string,
   source: string,
+  properties?: ReelFunnelProperties,
 ) {
   const d = checkoutOutcomeEvent(action);
-  if (d) track(getToken, d.event, { plan, source, properties: d.reason ? { reason: d.reason } : undefined });
+  if (d) track(getToken, d.event, { plan, source,
+    properties: properties || d.reason ? { ...properties, ...(d.reason ? { reason: d.reason } : {}) } : undefined });
 }
 
 // Controlled post-auth route that resumes a paid-plan checkout exactly once.
@@ -67,10 +69,10 @@ function ResumeCheckout() {
     // Real resume boundary: Clerk has definitively authenticated this paid-intent visitor.
     // This is the durable post-auth truth signal; unlike signup_completed it cannot be lost merely
     // because Clerk redirects away from /sign-up before that component observes the auth transition.
-    track(getToken, 'checkout_resume_started', { plan, source: 'checkout_resume' });
+    track(getToken, 'checkout_resume_started', { plan, source: 'checkout_resume', properties: reelFunnelProperties(params) });
     startCheckout(plan, { attribution: params, currentPath: '/checkout/resume' })
       .then((res) => {
-        emitOutcome(getToken, res.action, plan, 'checkout_resume');   // stripe_checkout_created | checkout_creation_failed
+        emitOutcome(getToken, res.action, plan, 'checkout_resume', reelFunnelProperties(params));   // stripe_checkout_created | checkout_creation_failed
         if (res.action === 'checkout') {
           track(getToken, 'stripe_checkout_started', { plan, source: 'checkout_resume' });
           // startCheckout has already navigated to the Stripe-hosted Checkout URL.
@@ -96,10 +98,10 @@ function ResumeCheckout() {
     const { plan, params } = readIntent(sp);
     if (!plan) { router.replace(DASHBOARD_PATH); return; }
     inFlight.current = true;
-    track(getToken, 'checkout_resume_started', { plan, source: 'checkout_resume_retry' });
+    track(getToken, 'checkout_resume_started', { plan, source: 'checkout_resume_retry', properties: reelFunnelProperties(params) });
     startCheckout(plan, { attribution: params, currentPath: '/checkout/resume' })
       .then((res) => {
-        emitOutcome(getToken, res.action, plan, 'checkout_resume_retry');
+        emitOutcome(getToken, res.action, plan, 'checkout_resume_retry', reelFunnelProperties(params));
         if (res.action === 'checkout') { track(getToken, 'stripe_checkout_started', { plan, source: 'checkout_resume_retry' }); return; }
         if (res.action === 'signin') return;
         throw new Error('checkout did not return a url');
