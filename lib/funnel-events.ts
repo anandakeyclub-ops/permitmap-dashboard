@@ -71,3 +71,11 @@ export function checkoutOutcomeEvent(action: StartCheckoutAction): FunnelDecisio
 export function shouldFireSignupCompleted(prevSignedIn: boolean, nowSignedIn: boolean): boolean {
   return prevSignedIn === false && nowSignedIn === true;
 }
+
+// Tag (never drop) visits that identify themselves as automation, so reporting can separate
+// them from people. An untagged visit is NOT proof of a person.
+const AUTOMATED_UA = /bot\b|bot\/|crawl|spider|headless|lighthouse|facebookexternalhit|meta-externalagent|slurp|preview/i;
+
+export function isAutomatedVisit(userAgent: string | undefined, webdriver: boolean | undefined): boolean {
+  return !!webdriver || !userAgent || AUTOMATED_UA.test(userAgent);
+}
