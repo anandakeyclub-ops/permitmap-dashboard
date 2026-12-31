@@ -72,6 +72,14 @@ export function shouldFireSignupCompleted(prevSignedIn: boolean, nowSignedIn: bo
   return prevSignedIn === false && nowSignedIn === true;
 }
 
+// Tag (never drop) visits that identify themselves as automation, so reporting can separate
+// them from people. An untagged visit is NOT proof of a person.
+const AUTOMATED_UA = /bot\b|bot\/|crawl|spider|headless|lighthouse|facebookexternalhit|meta-externalagent|slurp|preview/i;
+
+export function isAutomatedVisit(userAgent: string | undefined, webdriver: boolean | undefined): boolean {
+  return !!webdriver || !userAgent || AUTOMATED_UA.test(userAgent);
+}
+
 // Only the admitted record-reel creative IDs are propagated into anonymous funnel
 // properties. This is attribution context, not proof of a human or a new lead.
 // Never use the shared creative token as client_reference_id (that field may join

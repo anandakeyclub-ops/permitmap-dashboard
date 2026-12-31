@@ -13,7 +13,7 @@
 import { useEffect, useRef } from 'react';
 import { useAuth, useUser } from '@clerk/nextjs';
 import { track } from '../../lib/analytics';
-import { shouldFireSignupCompleted, type ReelFunnelProperties } from '../../lib/funnel-events';
+import { shouldFireSignupCompleted, isAutomatedVisit, type ReelFunnelProperties } from '../../lib/funnel-events';
 
 export default function SignupFunnelTracker({ plan, source, reelContext }: { plan?: string; source?: string; reelContext?: ReelFunnelProperties }) {
   const { isLoaded, isSignedIn } = useUser();
@@ -27,7 +27,10 @@ export default function SignupFunnelTracker({ plan, source, reelContext }: { pla
     if (viewFired.current) return;
     viewFired.current = true;
     // Pre-auth: getToken returns null; the API accepts signup_page_view anonymously.
-    track(getToken, 'signup_page_view', { plan, source, properties: reelContext });
+    track(getToken, 'signup_page_view', {
+      plan, source,
+      properties: { ...reelContext, automated: isAutomatedVisit(navigator.userAgent, navigator.webdriver) },
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

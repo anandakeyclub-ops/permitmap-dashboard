@@ -22,6 +22,6 @@ verify(()=>assert.equal(shouldFireSignupCompleted(false,true),true));
 verify(()=>assert.deepEqual(checkoutOutcomeEvent('error'),{event:'checkout_creation_failed',reason:'stripe_create_failed'}));
 verify(()=>assert.equal(checkoutOutcomeEvent('active_subscription'),null));
 verify(()=>assert.ok(fs.readFileSync(new URL('../app/sign-up/[[...sign-up]]/page.tsx',import.meta.url),'utf8').includes('reelContext={reelFunnelProperties(params)}')));
-verify(()=>assert.equal((fs.readFileSync(new URL('../components/analytics/SignupFunnelTracker.tsx',import.meta.url),'utf8').match(/properties: reelContext/g)||[]).length,2));
+verify(()=>assert.equal((fs.readFileSync(new URL('../components/analytics/SignupFunnelTracker.tsx',import.meta.url),'utf8').match(/properties: (reelContext|\{ \.\.\.reelContext)/g)||[]).length,2));
 verify(()=>assert.equal((fs.readFileSync(new URL('../app/checkout/resume/page.tsx',import.meta.url),'utf8').match(/reelFunnelProperties\(params\)/g)||[]).length,4));
 console.log(passed+' exact-head offline assertions passed; '+requests.length+' mocked requests; zero network');
