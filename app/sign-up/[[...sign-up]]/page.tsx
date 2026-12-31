@@ -2,6 +2,7 @@ import { SignUp } from '@clerk/nextjs';
 import {
   readIntent, buildResumeUrl, buildAuthUrl, DASHBOARD_PATH,
 } from '../../../lib/checkout-intent';
+import { reelFunnelProperties } from '../../../lib/funnel-events';
 import SignupFunnelTracker from '../../../components/analytics/SignupFunnelTracker';
 
 // Preserves a paid-plan checkout intent through Clerk sign-up.
@@ -44,7 +45,7 @@ export default async function SignUpPage({
       justifyContent: 'center',
     }}>
       {/* Observability only — renders nothing, never affects the Clerk flow. */}
-      <SignupFunnelTracker plan={plan || undefined} source={source} />
+      <SignupFunnelTracker plan={plan || undefined} source={source} reelContext={reelFunnelProperties(params)} />
       <SignUp
         initialValues={email ? { emailAddress: email } : undefined}
         unsafeMetadata={county ? { county } : undefined}

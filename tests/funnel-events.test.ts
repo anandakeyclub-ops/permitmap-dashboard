@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { track } from '../lib/analytics';
 import {
-  checkoutOutcomeEvent, shouldFireSignupCompleted, CHECKOUT_FUNNEL_EVENTS,
+  checkoutOutcomeEvent, shouldFireSignupCompleted, CHECKOUT_FUNNEL_EVENTS, reelFunnelProperties,
 } from '../lib/funnel-events';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -85,5 +85,39 @@ describe('track() with the new funnel events', () => {
     ]);
     expect(CHECKOUT_FUNNEL_EVENTS).not.toContain('stripe_checkout_started');   // preserved separately
     expect(CHECKOUT_FUNNEL_EVENTS).not.toContain('checkout_resume_failed');    // preserved separately
+  });
+});
+
+describe('record reel creative context — no identity or raw query data', () => {
+  const id = '0123456789abcdef';
+  const params = { content_id: `record:${id}`, utm_content: `reel_v1_permitbreakdownreel_record_${id}` };
+  it('accepts the exact consistent record creative pair and drops unrelated values', () => {
+    const unsafe = { ...params, email: 'synthetic@example.invalid', name: 'Synthetic', redirect: 'https://example.invalid' };
+    expect(reelFunnelProperties(unsafe)).toEqual({ ...params, attribution_kind: 'record_reel_cta' });
+    expect(reelFunnelProperties({ ...params, utm_content: `reel_v1_threejobsmissedreel_record_${id}` })).toBeDefined();
+  });
+  it.each([
+    null, {}, { content_id: params.content_id }, { utm_content: params.utm_content },
+    { ...params, content_id: 'record:ffffffffffffffff' },
+    { ...params, utm_content: 'synthetic@example.invalid' },
+    { ...params, utm_content: `reel_v1_unadmitted_record_${id}` },
+    { ...params, utm_content: params.utm_content + '\n' },
+    { ...params, content_id: 'https://example.invalid' },
+    { ...params, utm_content: params.utm_content + 'x'.repeat(600) },
+  ])('rejects missing, mismatched, arbitrary or malformed input %#', value => {
+    expect(reelFunnelProperties(value)).toBeUndefined();
+  });
+  it('carries creative context in properties, never as a client_reference_id or identity', async () => {
+    const mock = vi.fn().mockResolvedValue({ ok: true });
+    globalThis.fetch = mock as typeof fetch;
+    track(undefined, 'signup_page_view', { plan: 'starter', properties: reelFunnelProperties(params) });
+    await flush();
+    expect(mock).toHaveBeenCalled();
+    const first = (mock.mock.calls[0] as unknown[])[1] as RequestInit;
+    const body = JSON.parse(first.body as string);
+    expect(body.properties).toEqual({ ...params, attribution_kind: 'record_reel_cta' });
+    expect(body.client_reference_id).toBeUndefined();
+    expect(body.user_id).toBeUndefined();
+    expect(body.email).toBeUndefined();
   });
 });

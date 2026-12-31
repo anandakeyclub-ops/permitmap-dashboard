@@ -79,3 +79,23 @@ const AUTOMATED_UA = /bot\b|bot\/|crawl|spider|headless|lighthouse|facebookexter
 export function isAutomatedVisit(userAgent: string | undefined, webdriver: boolean | undefined): boolean {
   return !!webdriver || !userAgent || AUTOMATED_UA.test(userAgent);
 }
+
+// Only the admitted record-reel creative IDs are propagated into anonymous funnel
+// properties. This is attribution context, not proof of a human or a new lead.
+// Never use the shared creative token as client_reference_id (that field may join
+// customer lifecycle records). Never forward arbitrary query strings, names or emails.
+const RECORD_REEL_ID = /^reel_v1_(permitbreakdownreel|threejobsmissedreel)_record_([0-9a-f]{16})$/;
+export type ReelFunnelProperties = {
+  content_id: string;
+  utm_content: string;
+  attribution_kind: 'record_reel_cta';
+};
+export function reelFunnelProperties(params: {
+  content_id?: unknown; utm_content?: unknown;
+} | null | undefined): ReelFunnelProperties | undefined {
+  if (typeof params?.utm_content !== 'string' || typeof params.content_id !== 'string') return;
+  const match = RECORD_REEL_ID.exec(params.utm_content);
+  if (!match || match[0] !== params.utm_content || params.content_id !== `record:${match[2]}`) return;
+  return { content_id: params.content_id, utm_content: params.utm_content,
+    attribution_kind: 'record_reel_cta' };
+}
