@@ -44,7 +44,7 @@ export function buildCheckoutParams(o: CheckoutOpts): Record<string, any> {
 export interface StripeCheckoutLike {
   checkout: {
     sessions: {
-      create: (params: Record<string, any>, options?: { idempotencyKey?: string }) => Promise<{ url: string | null }>;
+      create: (params: Record<string, any>, options?: { idempotencyKey?: string }) => Promise<{ url: string | null; id?: string }>;
     };
   };
   // Optional authoritative duplicate check. When present AND a customer id is known, we ask
@@ -81,7 +81,7 @@ export async function handleCheckout(deps: {
   appUrl: string;
   attribution?: IntentParams | null;
   stripe: StripeCheckoutLike;
-}): Promise<{ status: number; body: any }> {
+}): Promise<{ status: number; body: any; receipt?: { stripeSessionId: string } }> {
   if (!deps.userId) return { status: 401, body: { error: 'authentication required' } };
   if (!isPlan(deps.plan) || !PRICE_BY_PLAN[deps.plan]) return { status: 400, body: { error: `unknown plan: ${deps.plan}` } };
   if (!deps.email) return { status: 400, body: { error: 'no email on Clerk user' } };
@@ -117,5 +117,9 @@ export async function handleCheckout(deps: {
     }),
     { idempotencyKey },
   );
-  return { status: 200, body: { url: session.url } };
+  return {
+    status: 200, body: { url: session.url },
+    ...(session.url && typeof session.id === 'string' && /^cs_[A-Za-z0-9_]+$/.test(session.id)
+      ? { receipt: { stripeSessionId: session.id } } : {}),
+  };
 }
